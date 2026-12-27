@@ -2,7 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDocs,
+  getDocsFromServer,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -14,17 +14,17 @@ import { DEFAULT_STUDY_LANGUAGE, StudyLanguage, getStudyLanguageConfig } from '.
 const getCollectionName = (language: StudyLanguage = DEFAULT_STUDY_LANGUAGE) =>
   getStudyLanguageConfig(language).collectionName;
 
-const toTimestamp = (value?: Date | Timestamp) => {
-  if (!value) return serverTimestamp();
-  if (value instanceof Timestamp) return value;
-  return Timestamp.fromDate(value);
-};
-
 const toDate = (value: any): Date | undefined => {
   if (!value) return undefined;
   if (value instanceof Timestamp) return value.toDate();
   const parsed = new Date(value);
   return isNaN(parsed.getTime()) ? undefined : parsed;
+};
+
+// localStorage'dan dönen listelerde tarihler metindir; onları da kabul et
+const toTimestamp = (value: unknown): Timestamp | null => {
+  const date = toDate(value);
+  return date ? Timestamp.fromDate(date) : null;
 };
 
 const serializeWord = (word: Word) => {
@@ -35,7 +35,7 @@ const serializeWord = (word: Word) => {
     mastery: word.mastery || 0,
     correctCount: word.correctCount || 0,
     incorrectCount: word.incorrectCount || 0,
-    lastPracticed: word.lastPracticed ? toTimestamp(word.lastPracticed) : null,
+    lastPracticed: toTimestamp(word.lastPracticed),
   };
 
   if (word.partOfSpeech) {
@@ -81,7 +81,7 @@ const serializeWordList = (list: WordList, language: StudyLanguage) => ({
   description: list.description || '',
   language,
   words: list.words.map(serializeWord),
-  createdAt: toTimestamp(list.createdAt),
+  createdAt: toTimestamp(list.createdAt) ?? serverTimestamp(),
   updatedAt: serverTimestamp(),
 });
 
@@ -116,7 +116,8 @@ const deserializeWordList = (id: string, data: any, language: StudyLanguage): Wo
 export const fetchWordListsFromFirestore = async (
   language: StudyLanguage = DEFAULT_STUDY_LANGUAGE
 ): Promise<WordList[]> => {
-  const snap = await getDocs(collection(db, getCollectionName(language)));
+  // getDocs bağlantı yokken hata yerine boş önbelleği döndürür ve yerel listeleri sildirir
+  const snap = await getDocsFromServer(collection(db, getCollectionName(language)));
   return snap.docs.map((d) => deserializeWordList(d.id, d.data(), language));
 };
 

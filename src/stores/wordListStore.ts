@@ -15,6 +15,41 @@ import { DEFAULT_STUDY_LANGUAGE, StudyLanguage } from '../utils/languages';
 const pendingSyncs = new Map<string, NodeJS.Timeout>();
 const SYNC_DEBOUNCE_MS = 2000; // 2 saniye bekle, sonra sync et
 
+// Hydrate sürerken kaydedilen/silinen listeleri eski bulut yanıtından korumak için
+const lastSavedAt = new Map<string, number>();
+const lastRemovedAt = new Map<string, number>();
+
+const getSyncKey = (language: StudyLanguage, listId: string) => `${language}:${listId}`;
+
+const cancelScheduledSync = (syncKey: string) => {
+  const existing = pendingSyncs.get(syncKey);
+  if (existing) clearTimeout(existing);
+  pendingSyncs.delete(syncKey);
+};
+
+/** Listeyi, bulut kaydı onaylanana kadar bu cihazda "kaydedilmedi" olarak tutar */
+const markPending = (syncKey: string, list: WordList) => {
+  useWordListStore.setState((state) =>
+    state.pendingSaves[syncKey] === list
+      ? state
+      : { pendingSaves: { ...state.pendingSaves, [syncKey]: list } }
+  );
+};
+
+const clearPending = (syncKey: string, list?: WordList) => {
+  useWordListStore.setState((state) => {
+    // Kayıt sürerken yeni değişiklik geldiyse onu silme
+    if (!state.pendingSaves[syncKey] || (list && state.pendingSaves[syncKey] !== list)) return state;
+    const { [syncKey]: _saved, ...rest } = state.pendingSaves;
+    return { pendingSaves: rest };
+  });
+};
+
+const getPendingLists = (pendingSaves: Record<string, WordList>, language: StudyLanguage) =>
+  Object.entries(pendingSaves)
+    .filter(([key]) => key.startsWith(`${language}:`))
+    .map(([, list]) => list);
+
 const debouncedSync = (
   language: StudyLanguage,
   listId: string,
@@ -22,16 +57,15 @@ const debouncedSync = (
   syncFn: (list: WordList, language?: StudyLanguage) => Promise<void>
 ) => {
   // Önceki pending sync varsa iptal et
-  const syncKey = `${language}:${listId}`;
-  const existing = pendingSyncs.get(syncKey);
-  if (existing) {
-    clearTimeout(existing);
-  }
+  const syncKey = getSyncKey(language, listId);
+  cancelScheduledSync(syncKey);
+  // Sayfa kaydetmeden önce kapanırsa değişiklik sonraki açılışta gönderilir
+  markPending(syncKey, list);
   
   // Yeni debounced sync planla
   const timeout = setTimeout(() => {
-    syncFn(list, language);
     pendingSyncs.delete(syncKey);
+    syncFn(list, language);
   }, SYNC_DEBOUNCE_MS);
   
   pendingSyncs.set(syncKey, timeout);
@@ -44,9 +78,12 @@ interface WordListState {
   activeLanguage: StudyLanguage | null;
   wordLists: WordList[];
   selectedListId: string | null;
+  /** Buluta kaydı henüz onaylanmamış listeler ("dil:listeId" -> son hali) */
+  pendingSaves: Record<string, WordList>;
   setActiveLanguage: (language: StudyLanguage) => void;
   hydrateFromCloud: (language?: StudyLanguage) => Promise<void>;
   syncList: (list: WordList, language?: StudyLanguage) => Promise<void>;
+  retryPendingSaves: () => void;
   
   // Actions
   addWordList: (title: string, words: Omit<Word, 'id' | 'mastery' | 'correctCount' | 'incorrectCount'>[]) => void;
@@ -87,31 +124,60 @@ export const useWordListStore = create<WordListState>()(
       activeLanguage: null,
       wordLists: [],
       selectedListId: null,
+      pendingSaves: {},
       setActiveLanguage: (language) => {
-        set({
+        set((state) => ({
           activeLanguage: language,
           selectedListId: null,
-          wordLists: [],
-        });
+          wordLists: getPendingLists(state.pendingSaves, language),
+        }));
       },
       hydrateFromCloud: async (language) => {
         const targetLanguage = language || get().activeLanguage || DEFAULT_STUDY_LANGUAGE;
+        const startedAt = Date.now();
         try {
-          const lists = await fetchWordListsFromFirestore(targetLanguage);
+          const cloudLists = await fetchWordListsFromFirestore(targetLanguage);
           if (get().activeLanguage === targetLanguage) {
-            set({ wordLists: lists });
+            set((state) => {
+              const changedSinceStart = (times: Map<string, number>, id: string) =>
+                (times.get(getSyncKey(targetLanguage, id)) ?? 0) >= startedAt;
+              const merged = new Map(
+                cloudLists
+                  .filter((list) => !changedSinceStart(lastRemovedAt, list.id))
+                  .map((list) => [list.id, list])
+              );
+              // Yanıt beklenirken kaydedilen ve hâlâ kaydedilmemiş listelerde yerel hal geçerli
+              state.wordLists
+                .filter((list) => changedSinceStart(lastSavedAt, list.id))
+                .forEach((list) => merged.set(list.id, list));
+              getPendingLists(state.pendingSaves, targetLanguage).forEach((list) => merged.set(list.id, list));
+              return { wordLists: Array.from(merged.values()) };
+            });
           }
         } catch (err) {
+          // Buluta ulaşılamadı: yerel listelere dokunma
           console.error('Cloud hydrate failed', err);
         }
+        get().retryPendingSaves();
       },
       syncList: async (list: WordList, language) => {
         const targetLanguage = language || list.language || get().activeLanguage || DEFAULT_STUDY_LANGUAGE;
+        const syncKey = getSyncKey(targetLanguage, list.id);
+        cancelScheduledSync(syncKey);
+        markPending(syncKey, list);
         try {
           await saveWordListToFirestore({ ...list, language: targetLanguage }, targetLanguage);
+          lastSavedAt.set(syncKey, Date.now());
+          clearPending(syncKey, list);
         } catch (err) {
+          // Liste pendingSaves içinde kalır ve yeniden denenir
           console.error('Sync list failed', err);
         }
+      },
+      retryPendingSaves: () => {
+        Object.entries(get().pendingSaves).forEach(([syncKey, list]) => {
+          get().syncList(list, syncKey.split(':')[0] as StudyLanguage);
+        });
       },
 
       addWordList: (title, rawWords) => {
@@ -159,6 +225,11 @@ export const useWordListStore = create<WordListState>()(
 
       removeWordList: (id) => {
         const language = get().activeLanguage || DEFAULT_STUDY_LANGUAGE;
+        const syncKey = getSyncKey(language, id);
+        // Bekleyen kayıt silinen listeyi bulutta geri getirmesin
+        cancelScheduledSync(syncKey);
+        clearPending(syncKey);
+        lastRemovedAt.set(syncKey, Date.now());
         set((state) => ({
           wordLists: state.wordLists.filter((list) => list.id !== id),
           selectedListId: state.selectedListId === id ? null : state.selectedListId,
@@ -412,6 +483,7 @@ export const useWordListStore = create<WordListState>()(
       addUnknownWord: ({ english, turkish, source }) => {
         if (!english.trim() || !turkish.trim()) return;
         const language = get().activeLanguage || DEFAULT_STUDY_LANGUAGE;
+        const previousUnknown = get().wordLists.find((l) => l.id === 'unknown');
         set((state) => {
           const existingUnknown = state.wordLists.find((l) => l.id === 'unknown');
           const normalized = english.trim().toLowerCase();
@@ -437,8 +509,6 @@ export const useWordListStore = create<WordListState>()(
               words: [...existingUnknown.words, newWord],
             };
             const lists = state.wordLists.map((l) => (l.id === 'unknown' ? updated : l));
-            // Fire and forget sync
-            get().syncList(updated, language);
             return { ...state, wordLists: lists };
           }
 
@@ -451,9 +521,10 @@ export const useWordListStore = create<WordListState>()(
             updatedAt: new Date(),
             words: [newWord],
           };
-          get().syncList(newList, language);
           return { ...state, wordLists: [...state.wordLists, newList] };
         });
+        const nextUnknown = get().wordLists.find((l) => l.id === 'unknown');
+        if (nextUnknown && nextUnknown !== previousUnknown) get().syncList(nextUnknown, language);
       },
     }),
     {

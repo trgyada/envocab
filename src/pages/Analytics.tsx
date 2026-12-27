@@ -59,6 +59,7 @@ const Analytics: React.FC = () => {
 
   const dueCardsWithDetails = Object.entries(cardStates)
     .filter(([_, state]) => {
+      if (state.totalReviews === 0) return false; // hiç çalışılmamış kelime tekrar sayılmaz
       const nextReview = new Date(state.nextReviewDate);
       nextReview.setHours(0, 0, 0, 0);
       return nextReview <= today;

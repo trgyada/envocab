@@ -159,10 +159,13 @@ export const generateMultipleChoiceQuestion = (
 export const generateMultipleChoiceQuiz = (
   words: Word[],
   count?: number,
-  direction: 'en-to-tr' | 'tr-to-en' | 'mixed' = 'mixed'
+  direction: 'en-to-tr' | 'tr-to-en' | 'mixed' = 'mixed',
+  allWords?: Word[]
 ): QuizQuestion[] => {
   const shuffledWords = shuffleArray(words);
   const quizWords = count ? shuffledWords.slice(0, count) : shuffledWords;
+  // Yanlış şıklar yalnızca sorulan kelimelerden değil, tüm havuzdan gelsin
+  const optionPool = allWords && allWords.length > 0 ? allWords : words;
   
   return quizWords.map((word, index) => {
     // Mixed modunda dengeli dağılım için sırayla yön değiştir
@@ -170,7 +173,7 @@ export const generateMultipleChoiceQuiz = (
       direction === 'mixed'
         ? (index % 2 === 0 ? 'en-to-tr' : 'tr-to-en')
         : direction;
-    return generateMultipleChoiceQuestion(word, words, chosenDirection);
+    return generateMultipleChoiceQuestion(word, optionPool, chosenDirection);
   });
 };
 
@@ -233,18 +236,22 @@ export const generateMatchingGame = (words: Word[], pairCount: number = 6): Matc
 export const generateWriteQuiz = (
   words: Word[],
   count?: number,
-  isEnglishToTurkish: boolean = true
+  direction: 'en-to-tr' | 'tr-to-en' | 'mixed' = 'mixed'
 ): QuizQuestion[] => {
   const shuffledWords = shuffleArray(words);
   const quizWords = count ? shuffledWords.slice(0, count) : shuffledWords;
 
-  return quizWords.map((word) => ({
-    id: createId(),
-    word,
-    questionType: 'write' as const,
-    question: isEnglishToTurkish ? word.english : word.turkish,
-    correctAnswer: isEnglishToTurkish ? word.turkish : word.english,
-  }));
+  return quizWords.map((word, index) => {
+    const isEnglishToTurkish = direction === 'mixed' ? index % 2 === 0 : direction === 'en-to-tr';
+    return {
+      id: createId(),
+      word,
+      questionType: 'write' as const,
+      question: isEnglishToTurkish ? word.english : word.turkish,
+      correctAnswer: isEnglishToTurkish ? word.turkish : word.english,
+      direction: isEnglishToTurkish ? ('en-to-tr' as const) : ('tr-to-en' as const),
+    };
+  });
 };
 
 const normalizeOption = (value: string) => value.toLowerCase().trim();
@@ -388,11 +395,11 @@ export const generateQuiz = (
 ): QuizQuestion[] => {
   switch (type) {
     case 'multiple-choice':
-      return generateMultipleChoiceQuiz(words, count, direction);
+      return generateMultipleChoiceQuiz(words, count, direction, allWords);
     case 'flashcard':
       return generateFlashcardQuiz(words, count);
     case 'write':
-      return generateWriteQuiz(words, count);
+      return generateWriteQuiz(words, count, direction);
     case 'matching':
       // Matching için multiple-choice kullan (matching component kendi içinde yönetiyor)
       return generateMultipleChoiceQuiz(words, count, direction);
@@ -467,8 +474,9 @@ export const selectWordsForReview = (
     return wordId && wordMap.has(wordId);
   });
 
-  // Due kartları bul
-  const dueStates = getDueCards(relevantStates);
+  // Due kartları bul. Hiç çalışılmamış kartlar "yeni" sayılır; burada da yer alırlarsa
+  // aynı kelime iki kez seçilir ve quiz eksik soruyla başlar.
+  const dueStates = getDueCards(relevantStates).filter((state) => state.totalReviews > 0);
   const prioritizedDueStates = prioritizeCards(dueStates);
   
   // Due word'leri al
@@ -530,7 +538,8 @@ export const selectWordsSimple = (
   }
   
   // Zorluk skoruna göre sırala (düşük mastery, yüksek incorrect)
-  const scored = words.map(word => ({
+  // Önce karıştır: eşit skorlu kelimelerde hep listenin başı seçilmesin
+  const scored = shuffleArray(words).map(word => ({
     word,
     score: (100 - word.mastery) + (word.incorrectCount * 10),
   }));
@@ -538,9 +547,9 @@ export const selectWordsSimple = (
   // Skora göre sırala
   scored.sort((a, b) => b.score - a.score);
   
-  // İlk yarısından rastgele seç (tamamen deterministic olmasın)
-  const topHalf = scored.slice(0, Math.max(limit * 2, scored.length));
-  const shuffled = shuffleArray(topHalf);
+  // En zor adaylar arasından rastgele seç (tamamen deterministic olmasın)
+  const topCandidates = scored.slice(0, limit * 2);
+  const shuffled = shuffleArray(topCandidates);
   
   return shuffled.slice(0, limit).map(s => s.word);
 };

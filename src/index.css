@@ -3012,3 +3012,15 @@ a {
     grid-column: 1 / -1;
   }
 }
+
+.sync-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: rgba(245, 158, 11, 0.15);
+  border-bottom: 1px solid var(--warning);
+  font-size: 0.9rem;
+}

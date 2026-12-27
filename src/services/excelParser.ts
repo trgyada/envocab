@@ -57,11 +57,26 @@ const normalizePartOfSpeech = (pos: string): PartOfSpeech => {
   return mapping[normalized] || '';
 };
 
+const HEADER_SOURCE_TOKENS = new Set(['eng', 'english', 'ingilizce', 'almanca', 'german', 'deutsch']);
+const HEADER_TARGET_TOKENS = new Set(['tr', 'turkish', 't\u00fcrk\u00e7e', 'turkce']);
+
+// Tam kelime e\u015fle\u015fmesi: "challenge" i\u00e7indeki "eng" veya "kontrol" i\u00e7indeki "tr" ba\u015fl\u0131k say\u0131lmaz.
+const hasHeaderToken = (cell: string, tokens: Set<string>) =>
+  cell
+    .toLowerCase()
+    .replace(/\u0307/g, '')
+    .split(/[^\p{L}]+/u)
+    .some((token) => tokens.has(token));
+
+/** Yaln\u0131zca dosyan\u0131n ilk sat\u0131r\u0131 i\u00e7in \u00e7a\u011fr\u0131lmal\u0131d\u0131r. */
+const isHeaderRow = (firstCell: string, secondCell: string) =>
+  hasHeaderToken(firstCell, HEADER_SOURCE_TOKENS) || hasHeaderToken(secondCell, HEADER_TARGET_TOKENS);
+
 const parseCSVContent = (content: string): RawWordEntry[] => {
   const lines = content.split('\n').filter((line) => line.trim());
   const words: RawWordEntry[] = [];
 
-  for (const line of lines) {
+  for (const [lineIndex, line] of lines.entries()) {
     let parts = line.split(';');
     if (parts.length < 2) {
       parts = line.split(',');
@@ -71,13 +86,7 @@ const parseCSVContent = (content: string): RawWordEntry[] => {
       const english = parts[0].trim();
       const turkish = parts[1].trim();
 
-      if (
-        english.toLowerCase().includes('english') ||
-        english.toLowerCase().includes('eng') ||
-        english.toLowerCase().includes('ingilizce') ||
-        turkish.toLowerCase().includes('turkish') ||
-        turkish.toLowerCase().includes('t\u00fcrk\u00e7e')
-      ) {
+      if (lineIndex === 0 && isHeaderRow(english, turkish)) {
         continue;
       }
 
@@ -155,14 +164,7 @@ export const parseExcelFile = (file: File): Promise<ParsedExcelResult> => {
               const firstCell = headerCells[0] || '';
               const secondCell = headerCells[1] || '';
 
-              if (
-                firstCell.includes('eng') ||
-                firstCell.includes('english') ||
-                firstCell.includes('ingilizce') ||
-                secondCell.includes('tr') ||
-                secondCell.includes('turkish') ||
-                secondCell.includes('t\u00fcrk\u00e7e')
-              ) {
+              if (isHeaderRow(firstCell, secondCell)) {
                 startIndex = 1;
               }
 

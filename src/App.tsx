@@ -1,4 +1,4 @@
-import React, { useEffect, Suspense, lazy, memo } from 'react';
+import React, { useEffect, useState, Suspense, lazy, memo } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, NavLink, Navigate } from 'react-router-dom';
 import { BarChart3, BookOpen, Home as HomeIcon, Library, Play, Sparkles } from 'lucide-react';
 import { useWordListStore } from './stores/wordListStore';
@@ -108,6 +108,39 @@ const Navigation: React.FC = memo(() => {
 
 Navigation.displayName = 'Navigation';
 
+const SYNC_NOTICE_DELAY_MS = 10000;
+
+const SyncNotice: React.FC = () => {
+  const hasPending = useWordListStore((state) => Object.keys(state.pendingSaves).length > 0);
+  const retryPendingSaves = useWordListStore((state) => state.retryPendingSaves);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    window.addEventListener('online', retryPendingSaves);
+    return () => window.removeEventListener('online', retryPendingSaves);
+  }, [retryPendingSaves]);
+
+  // Normal kayıt birkaç saniye sürer; yalnızca uzayınca uyar
+  useEffect(() => {
+    if (!hasPending) {
+      setVisible(false);
+      return;
+    }
+    const id = window.setTimeout(() => setVisible(true), SYNC_NOTICE_DELAY_MS);
+    return () => window.clearTimeout(id);
+  }, [hasPending]);
+
+  if (!visible) return null;
+  return (
+    <div className="sync-notice" role="status">
+      <span>Son değişiklikler bu cihazda duruyor, henüz buluta kaydedilemedi.</span>
+      <button type="button" className="btn btn-outline btn-sm" onClick={retryPendingSaves}>
+        Tekrar dene
+      </button>
+    </div>
+  );
+};
+
 const App: React.FC = () => {
   // Use shallow selector to avoid unnecessary re-renders
   const activeLanguage = useWordListStore((state) => state.activeLanguage);
@@ -127,6 +160,7 @@ const App: React.FC = () => {
   return (
     <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Navigation />
+      <SyncNotice />
       <main>
         <Suspense fallback={<PageLoader />}>
           <Routes>

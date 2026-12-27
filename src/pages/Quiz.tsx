@@ -110,8 +110,15 @@ const Quiz: React.FC = () => {
     useReviewSessionStore();
 
   const locationState = (location.state as { dueWordIds?: string[]; mode?: string } | null) || null;
-  const isDueReviewMode = locationState?.mode === 'due-review';
-  const dueWordIds = locationState?.dueWordIds || [];
+  const requestedDueWordIds = locationState?.mode === 'due-review' ? locationState.dueWordIds : undefined;
+  const [dueReviewDismissed, setDueReviewDismissed] = useState(false);
+  // Analytics'ten gelen sıra korunur: en çok gecikmiş kelime önce
+  const dueReviewWords = React.useMemo(() => {
+    if (!requestedDueWordIds || dueReviewDismissed) return [];
+    const wordMap = new Map(wordLists.flatMap((l) => l.words).map((w) => [w.id, w]));
+    return requestedDueWordIds.map((id) => wordMap.get(id)).filter((w): w is Word => !!w);
+  }, [requestedDueWordIds, dueReviewDismissed, wordLists]);
+  const isDueReviewMode = dueReviewWords.length > 0;
 
   const [phase, setPhase] = useState<QuizPhase>('select-list');
   const [quizType, setQuizType] = useState<QuizType>('multiple-choice');
@@ -167,6 +174,7 @@ const Quiz: React.FC = () => {
   const questionStartTimeRef = useRef<number>(0);
   const totalQuestionsRef = useRef(0);
   const quizStartedRef = useRef(false);
+  const flashcardTimerRef = useRef<number | null>(null);
 
   const selectedList = wordLists.find((l) => l.id === selectedListId);
   const difficultWords =
@@ -181,17 +189,14 @@ const Quiz: React.FC = () => {
   }, [selectedListId, selectedList, selectWordList]);
 
   useEffect(() => {
-    if (isDueReviewMode && dueWordIds.length > 0) {
-      const allWords = wordLists.flatMap((l) => l.words);
-      const dueWords = allWords.filter((w) => dueWordIds.includes(w.id));
-      if (dueWords.length > 0) {
-        setFlashcardWords(dueWords);
-        setQuestionCount(dueWords.length);
-        if (wordLists.length > 0 && !selectedListId) selectWordList(wordLists[0].id);
-        setPhase('select-type');
-      }
+    // Quiz sırasında her cevap wordLists'i değiştirir; ayar ekranına geri dönme
+    if (!isDueReviewMode || quizStartedRef.current) return;
+    if (!selectedList?.words.length) {
+      const owner = wordLists.find((l) => l.words.some((w) => w.id === dueReviewWords[0].id));
+      if (owner) selectWordList(owner.id);
     }
-  }, [isDueReviewMode, dueWordIds, selectWordList, selectedListId, wordLists]);
+    setPhase('select-type');
+  }, [isDueReviewMode, dueReviewWords, selectWordList, selectedList, wordLists]);
 
   useEffect(() => {
     if (!quizStartedRef.current && selectedListId && wordLists.find((l) => l.id === selectedListId)) {
@@ -206,11 +211,15 @@ const Quiz: React.FC = () => {
   }, [selectedList, createCardsFromWords]);
 
   useEffect(() => {
+    if (isDueReviewMode) {
+      setQuestionCount(dueReviewWords.length);
+      return;
+    }
     if (!selectedList?.words.length) return;
     const maxQuestions = selectedList.words.length;
     const minQuestions = Math.min(5, maxQuestions);
     setQuestionCount((current) => Math.min(maxQuestions, Math.max(minQuestions, current)));
-  }, [selectedList?.id, selectedList?.words.length]);
+  }, [selectedList?.id, selectedList?.words.length, isDueReviewMode, dueReviewWords.length]);
 
   useEffect(() => {
     if (quizType === 'synonym') {
@@ -432,7 +441,9 @@ const Quiz: React.FC = () => {
     if (examMode) setShowExamples(false);
     let wordsToUse: Word[];
 
-    if (onlyDifficultWords) {
+    if (isDueReviewMode) {
+      wordsToUse = dueReviewWords.slice(0, questionCount);
+    } else if (onlyDifficultWords) {
       wordsToUse = quizType === 'sentence-builder'
         ? difficultWords
         : (allDifficultWords.length > 0 ? allDifficultWords : difficultWords);
@@ -502,6 +513,7 @@ const Quiz: React.FC = () => {
     setExampleMap({});
     setDefinitionMap({});
     sourceTagMapRef.current = new Map();
+    clearFlashcardTimer();
     setCurrentIndex(0);
     setAnswerSheet([]);
     totalQuestionsRef.current = count;
@@ -521,7 +533,10 @@ const Quiz: React.FC = () => {
       return;
     }
 
-    const allWordsPool = quizType === 'synonym' ? selectedList.words : wordsToUse;
+    // Şık havuzu: tüm liste + başka listelerden gelen (zor/tekrar) kelimeler
+    const allWordsPool = Array.from(
+      new Map([...selectedList.words, ...wordsToUse].map((w) => [w.id, w])).values()
+    );
     const generated = generateQuiz(wordsOnly, quizType, count, quizDirection, allWordsPool).map((q) => ({
       ...q,
       sourceTag: sourceMap.get(q.word.id)
@@ -531,7 +546,19 @@ const Quiz: React.FC = () => {
     setPhase('quiz');
   };
 
+  const clearFlashcardTimer = () => {
+    if (flashcardTimerRef.current !== null) window.clearTimeout(flashcardTimerRef.current);
+    flashcardTimerRef.current = null;
+  };
+
+  // Zor/tekrar kelimeleri başka listeden gelebilir; ilerlemeyi kelimenin kendi listesine yaz
+  const recordMastery = (wordId: string, isCorrect: boolean) => {
+    const owner = [selectedList, ...wordLists].find((l) => l?.words.some((w) => w.id === wordId));
+    if (owner) updateWordMastery(owner.id, wordId, isCorrect);
+  };
+
   const finishQuiz = (finalCorrect: number, finalTotal: number, finalWrong: Word[]) => {
+    clearFlashcardTimer();
     const endTime = new Date();
     const duration = startTime ? Math.round((endTime.getTime() - startTime.getTime()) / 1000) : 0;
     quizStartedRef.current = false;
@@ -539,7 +566,7 @@ const Quiz: React.FC = () => {
     addQuizResult({
       sessionId: crypto.randomUUID(),
       wordListId: selectedListId || '',
-      wordListTitle: selectedList?.title || '',
+      wordListTitle: isDueReviewMode ? 'Tekrar zamanı gelenler' : selectedList?.title || '',
       language: studyLanguage,
       quizType,
       totalQuestions: finalTotal,
@@ -594,7 +621,7 @@ const Quiz: React.FC = () => {
     direction: 'en-to-tr' | 'tr-to-en' | undefined
   ) => {
     const responseTimeMs = Date.now() - questionStartTimeRef.current;
-    if (selectedListId) updateWordMastery(selectedListId, word.id, isCorrect);
+    recordMastery(word.id, isCorrect);
     updateSM2CardState(word, isCorrect, responseTimeMs);
 
     const newCorrect = isCorrect ? correctCount + 1 : correctCount;
@@ -611,10 +638,12 @@ const Quiz: React.FC = () => {
   };
 
   const handleFlashcardAnswer = (knew: boolean) => {
+    // Sonraki karta geçiş beklenirken aynı kart ikinci kez cevaplanmasın
+    if (flashcardTimerRef.current !== null) return;
     const currentWord = flashcardWords[currentFlashcardIndex];
     const totalCards = flashcardWords.length;
     const responseTimeMs = Date.now() - questionStartTimeRef.current;
-    if (selectedListId) updateWordMastery(selectedListId, currentWord.id, knew);
+    recordMastery(currentWord.id, knew);
     updateSM2CardState(currentWord, knew, responseTimeMs);
 
     const newCorrect = knew ? correctCount + 1 : correctCount;
@@ -625,9 +654,10 @@ const Quiz: React.FC = () => {
 
     const isLastCard = currentFlashcardIndex >= totalCards - 1;
     if (isLastCard) {
-      setTimeout(() => finishQuiz(newCorrect, totalCards, newWrong), 1000);
+      flashcardTimerRef.current = window.setTimeout(() => finishQuiz(newCorrect, totalCards, newWrong), 1000);
     } else {
-      setTimeout(() => {
+      flashcardTimerRef.current = window.setTimeout(() => {
+        flashcardTimerRef.current = null;
         setCurrentFlashcardIndex((prev) => prev + 1);
         setFlashcardDirection(Math.random() < 0.5 ? 'en-to-tr' : 'tr-to-en');
         questionStartTimeRef.current = Date.now();
@@ -636,7 +666,7 @@ const Quiz: React.FC = () => {
   };
 
   const handleMatchingWordResult = (wordId: string, isCorrect: boolean) => {
-    const word = selectedList?.words.find((w) => w.id === wordId);
+    const word = [...flashcardWords, ...(selectedList?.words || [])].find((w) => w.id === wordId);
     if (!word) return;
     const responseTimeMs = Date.now() - questionStartTimeRef.current;
     updateSM2CardState(word, isCorrect, responseTimeMs);
@@ -671,6 +701,7 @@ const Quiz: React.FC = () => {
   const handleExitQuiz = () => {
     if (window.confirm('Quizden çıkmak istiyor musun? İlerlemen kaybolacak.')) {
       quizStartedRef.current = false;
+      clearFlashcardTimer();
       endSession();
       setPhase('select-type');
       setCurrentIndex(0);
@@ -718,7 +749,7 @@ const Quiz: React.FC = () => {
 
   // select type/settings
   if (phase === 'select-type') {
-    const maxQuestions = selectedList?.words.length || 10;
+    const maxQuestions = (isDueReviewMode ? dueReviewWords.length : selectedList?.words.length) || 10;
     const minQuestions = Math.min(5, maxQuestions);
     const boundedQuestionCount = Math.min(maxQuestions, Math.max(minQuestions, questionCount));
     const directionDisabled = quizType === 'synonym' || quizType === 'sentence-builder';
@@ -733,7 +764,9 @@ const Quiz: React.FC = () => {
       <div className="quiz-container">
         <h1 style={{ marginBottom: '10px', textAlign: 'center' }}>Quiz Ayarları</h1>
         <p style={{ textAlign: 'center', color: 'var(--text-secondary)', marginBottom: '30px' }}>
-          {selectedList?.title} - {selectedList?.words.length} kelime
+          {isDueReviewMode
+            ? `Tekrar zamanı gelenler - ${dueReviewWords.length} kelime`
+            : `${selectedList?.title} - ${selectedList?.words.length} kelime`}
         </p>
 
         <div style={{ maxWidth: '520px', margin: '0 auto' }}>
@@ -890,7 +923,7 @@ const Quiz: React.FC = () => {
             type="button"
             className={`quiz-setting-row quiz-setting-difficult ${onlyDifficultWords ? 'is-active' : ''}`}
             onClick={() => setOnlyDifficultWords((value) => !value)}
-            disabled={!hasDifficultWords}
+            disabled={!hasDifficultWords || isDueReviewMode}
             aria-pressed={onlyDifficultWords}
           >
             <span className="quiz-setting-copy">
@@ -926,6 +959,7 @@ const Quiz: React.FC = () => {
             className="btn btn-outline"
             onClick={() => {
               quizStartedRef.current = false;
+              setDueReviewDismissed(true);
               selectWordList(null);
               setPhase('select-list');
             }}
@@ -949,7 +983,7 @@ const Quiz: React.FC = () => {
           onComplete={handleMatchingComplete}
           onExit={handleExitQuiz}
           onWordResult={(wordId, isCorrect) => {
-            if (selectedListId) updateWordMastery(selectedListId, wordId, isCorrect);
+            recordMastery(wordId, isCorrect);
             handleMatchingWordResult(wordId, isCorrect);
           }}
         />
