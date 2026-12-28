@@ -1,6 +1,5 @@
 /// <reference types="vite/client" />
 
-declare const __TEST_LOGIN__: boolean;
 
 interface ImportMetaEnv {
   readonly VITE_FIREBASE_API_KEY: string;

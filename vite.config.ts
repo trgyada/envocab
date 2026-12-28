@@ -1,11 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Deneme girişi (test / test) Vercel'in canlı derlemesinde kapalıdır
-const testLoginEnabled = process.env.VERCEL_ENV !== 'production';
-
 export default defineConfig({
-  define: { __TEST_LOGIN__: JSON.stringify(testLoginEnabled) },
   plugins: [react()],
   server: {
     port: 3000,

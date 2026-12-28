@@ -2,14 +2,11 @@ import { createJSONStorage } from 'zustand/middleware';
 
 const TEST_SESSION_KEY = 'vocab-test-session';
 
-/** Deneme girişi yalnızca yerelde ve önizlemede açıktır; canlı derlemede kapanır (vite.config.ts). */
-export const TEST_LOGIN_ENABLED = __TEST_LOGIN__;
-
 /** Deneme oturumu buluta hiç bağlanmaz; bütün verisi bu tarayıcıda, ayrı anahtarlarda durur. */
-export const isTestSession = TEST_LOGIN_ENABLED && localStorage.getItem(TEST_SESSION_KEY) === '1';
+export const isTestSession = localStorage.getItem(TEST_SESSION_KEY) === '1';
 
 export const isTestCredential = (user: string, password: string) =>
-  TEST_LOGIN_ENABLED && user.trim().toLowerCase() === 'test' && password === 'test';
+  user.trim().toLowerCase() === 'test' && password === 'test';
 
 // Store'lar anahtarlarını açılışta seçer; bu yüzden geçişte sayfa yeniden yüklenir.
 export const enterTestSession = () => {

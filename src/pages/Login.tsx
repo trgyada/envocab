@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useAuthStore } from '../stores/authStore';
-import { TEST_LOGIN_ENABLED } from '../utils/session';
 import Wordmark from '../components/Wordmark';
 
 // Sağdaki form boşken soldaki optik formda "kelime" işaretli durur
@@ -69,11 +68,9 @@ const Login: React.FC = () => {
           <button className="btn btn-accent btn-block" type="submit" disabled={busy}>
             {busy ? 'Giriş yapılıyor…' : 'Giriş yap'}
           </button>
-          {TEST_LOGIN_ENABLED && (
-            <p className="login-hint">
-              Deneme hesabı: <b>test</b> / <b>test</b>. Örnek kelimelerle açılır, buluta bağlanmaz.
-            </p>
-          )}
+          <p className="login-hint">
+            Deneme hesabı: <b>test</b> / <b>test</b>. Örnek kelimelerle açılır, buluta bağlanmaz.
+          </p>
         </form>
       </section>
     </main>
