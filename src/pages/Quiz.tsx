@@ -31,13 +31,27 @@ export interface LoadState {
 
 const SENTENCE_BATCH = 20;
 
+const RETRY_DELAYS_MS = [1000, 2500];
+
 const postJson = async (url: string, body: unknown, fallbackError: string) => {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  const send = () =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  let response = await send();
+  // Yapay zekâ servisi yoğunken geçici olarak 503 döner; kısa aralıklarla yeniden dene
+  for (const delay of RETRY_DELAYS_MS) {
+    if (![502, 503, 504].includes(response.status)) break;
+    await new Promise((resolve) => window.setTimeout(resolve, delay));
+    response = await send();
+  }
   const data = await response.json().catch(() => null);
+  if (response.status === 503) throw new Error('Yapay zekâ servisi şu an yoğun. Biraz sonra tekrar dene.');
+  if (String(data?.error).includes('GEMINI_API_KEY')) {
+    throw new Error('Bu adreste yapay zekâ anahtarı (GEMINI_API_KEY) tanımlı değil.');
+  }
   if (response.status === 429) throw new Error('Günlük üretim sınırı doldu. Biraz sonra tekrar dene.');
   if (!response.ok || !data) throw new Error(fallbackError);
   return data;
@@ -275,7 +289,9 @@ const Quiz: React.FC = () => {
     };
   }, [session, examMode, hasAnswered, index]);
 
-  const canShowHelp = question?.questionType === 'multiple-choice' && question.direction === 'en-to-tr' && !examMode;
+  const helpEnabled = question?.questionType === 'multiple-choice' && !examMode;
+  // Türkçeden sorulunca örnek ve tanım cevabı ele verir; cevaptan sonra gösterilir
+  const canShowHelp = helpEnabled && (question.direction === 'en-to-tr' || hasAnswered);
 
   const loadExample = async (word: Word, force = false) => {
     if (!force && isStored(word)) {
@@ -317,10 +333,10 @@ const Quiz: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!question || !canShowHelp) return;
+    if (!question || !helpEnabled) return;
     if (prefs.showExamples && !examples[question.word.id]) loadExample(question.word);
     if (prefs.showDefinitions && !definitions[question.word.id]) loadDefinition(question.word);
-  }, [question?.id, canShowHelp]);
+  }, [question?.id, helpEnabled]);
 
   // Şıkların anlamı bütün kelimelerden bulunur
   const meanings = useMemo(() => {

@@ -84,17 +84,8 @@ const MultipleChoice: React.FC<Props> = ({
   const isAlreadySaved = (text: string) =>
     wordLists.some((l) => l.id === 'unknown' && l.words.some((w) => w.english.toLowerCase() === text.toLowerCase()));
 
-  return (
-    <section className="question">
-      <p className="question-task">
-        {isSynonym ? 'Eş anlamlısını seç' : toTurkish ? 'Türkçesini seç' : `${source} karşılığını seç`}
-      </p>
-      <div className="headword">
-        <h1>{question.question}</h1>
-        {toTurkish && word.partOfSpeech && <span className="pos">{POS_LABELS[word.partOfSpeech]}</span>}
-        <SpeakButton text={question.question} language={toTurkish ? language : 'tr'} />
-      </div>
-
+  const help = (
+    <>
       {definition && (
         <p className="help-line">
           {definition.loading ? 'Tanım getiriliyor…' : definition.error || definition.text}
@@ -117,6 +108,21 @@ const MultipleChoice: React.FC<Props> = ({
           )}
         </div>
       )}
+    </>
+  );
+
+  return (
+    <section className="question">
+      <p className="question-task">
+        {isSynonym ? 'Eş anlamlısını seç' : toTurkish ? 'Türkçesini seç' : `${source} karşılığını seç`}
+      </p>
+      <div className="headword">
+        <h1>{question.question}</h1>
+        {toTurkish && word.partOfSpeech && <span className="pos">{POS_LABELS[word.partOfSpeech]}</span>}
+        <SpeakButton text={question.question} language={toTurkish ? language : 'tr'} />
+      </div>
+
+      {toTurkish && help}
 
       <div className="options">
         {options.map((option, index) => {
@@ -152,6 +158,8 @@ const MultipleChoice: React.FC<Props> = ({
           )}
         </p>
       )}
+
+      {!toTurkish && help}
 
       {lookup && (
         <div className="dialog-backdrop" onClick={() => setLookup(null)}>

@@ -45,7 +45,8 @@ export const isStoredExampleCurrent = (
   language: AppLanguageCode,
   germanLevel: GermanExampleLevel = DEFAULT_GERMAN_EXAMPLE_LEVEL
 ) => {
-  if (!exampleSentence?.trim() || exampleLang !== language) return false;
+  // Dosyadan yüklenen eski örneklerde dil bilgisi yok; İngilizce sayılır
+  if (!exampleSentence?.trim() || (exampleLang ?? 'en') !== language) return false;
   if (language !== 'de') return true;
   return exampleModel === getGermanProfile(germanLevel);
 };

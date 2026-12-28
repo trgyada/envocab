@@ -203,6 +203,7 @@ fieldset.setup-row > div { grid-column: 2; }
 .headword h1 { font-size: clamp(2.125rem, 1.6rem + 2.6vw, 3.25rem); overflow-wrap: anywhere; }
 .pos { color: var(--blue-text); font-size: 1.0625rem; }
 .help-line { padding: 0 0 18px; color: var(--muted); }
+.feedback ~ .help-line { padding: 14px 0 0; }
 .example-text { color: var(--ink); font-size: 1.0625rem; max-width: 60ch; }
 .example-text .muted { display: block; }
 .selectable-word { cursor: pointer; border-radius: 3px; }
