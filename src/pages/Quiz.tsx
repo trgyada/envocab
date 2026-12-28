@@ -1,1067 +1,473 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import MultipleChoice from '../components/MultipleChoice';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { X } from 'lucide-react';
+import FlashCard from '../components/FlashCard';
 import Matching from '../components/Matching';
+import MultipleChoice from '../components/MultipleChoice';
+import QuizSetup, { loadQuizPrefs, questionLimit, QuizPrefs, saveQuizPrefs } from '../components/QuizSetup';
+import SentenceBuilder from '../components/SentenceBuilder';
 import TypeAnswer from '../components/TypeAnswer';
-import {
-  calculateScore,
-  generateQuiz,
-  selectWordsForReview,
-  selectWordsSimple,
-  shuffleArray,
-  prioritizeUnseenWords,
-  selectBalancedMix,
-  QuestionSourceTag
-} from '../services/quizEngine';
-import { estimateQualityFromResponse } from '../services/sm2Algorithm';
-import { useCardStore } from '../stores/cardStore';
-import { useReviewSessionStore } from '../stores/reviewSessionStore';
+import { useGermanExampleLevel } from '../hooks/useGermanExampleLevel';
+import { calculateScore, generateQuiz, pickQuizWords, shuffleArray, usableSynonyms } from '../services/quizEngine';
+import { uniqueWords, wordKey } from '../services/wordStats';
 import { useUserProgressStore } from '../stores/userProgressStore';
 import { useWordListStore } from '../stores/wordListStore';
-import { QuizQuestion, QuizType, Word } from '../types';
+import type { AnswerRecord, QuizQuestion, Word } from '../types';
+import { getExampleModelLabel, isStoredExampleCurrent } from '../utils/exampleGeneration';
+import { DEFAULT_STUDY_LANGUAGE } from '../utils/languages';
+import type { ResultsState } from './Results';
 
-type QuizPhase = 'select-list' | 'select-type' | 'quiz';
+interface QuizLocationState {
+  quick?: boolean;
+  focus?: { title: string; wordIds: string[] };
+}
 
-const Timer: React.FC<{ startTime: Date | null }> = ({ startTime }) => {
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    if (!startTime) return;
-    const id = setInterval(() => setElapsed(Math.floor((Date.now() - startTime.getTime()) / 1000)), 1000);
-    return () => clearInterval(id);
-  }, [startTime]);
-  const minutes = Math.floor(elapsed / 60)
-    .toString()
-    .padStart(2, '0');
-  const seconds = (elapsed % 60).toString().padStart(2, '0');
-  return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '8px',
-        padding: '8px 16px',
-        background: 'rgba(255, 152, 0, 0.15)',
-        borderRadius: '20px',
-        fontWeight: 600
-      }}
-    >
-      Süre {minutes}:{seconds}
-    </div>
-  );
-};
-
-
-
-
-
-type ExampleState = {
-  sentence?: string;
+export interface LoadState {
+  text?: string;
   translation?: string;
   loading?: boolean;
   error?: string;
-  lang?: 'en' | 'tr';
+}
+
+const SENTENCE_BATCH = 20;
+
+const RETRY_DELAYS_MS = [1000, 2500];
+
+const postJson = async (url: string, body: unknown, fallbackError: string) => {
+  const send = () =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  let response = await send();
+  // Yapay zekâ servisi yoğunken geçici olarak 503 döner; kısa aralıklarla yeniden dene
+  for (const delay of RETRY_DELAYS_MS) {
+    if (![502, 503, 504].includes(response.status)) break;
+    await new Promise((resolve) => window.setTimeout(resolve, delay));
+    response = await send();
+  }
+  const data = await response.json().catch(() => null);
+  if (response.status === 503) throw new Error('Yapay zekâ servisi şu an yoğun. Biraz sonra tekrar dene.');
+  if (String(data?.error).includes('GEMINI_API_KEY')) {
+    throw new Error('Bu adreste yapay zekâ anahtarı (GEMINI_API_KEY) tanımlı değil.');
+  }
+  if (response.status === 429) throw new Error('Günlük üretim sınırı doldu. Biraz sonra tekrar dene.');
+  if (!response.ok || !data) throw new Error(fallbackError);
+  return data;
 };
 
-const modelForExamples = 'gemma-3-27b-it';
-
-const getStoredExample = (word: Word, lang: 'en' | 'tr') => {
-  if (word.exampleSentence && word.exampleLang === lang) {
-    return {
-      sentence: word.exampleSentence,
-      translation: word.exampleTranslation,
-      lang,
-    };
-  }
-  return null;
+const Timer: React.FC<{ startedAt: number }> = ({ startedAt }) => {
+  const [now, setNow] = useState(startedAt);
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return (
+    <span className="quiz-timer" aria-label="Geçen süre">
+      {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}
+    </span>
+  );
 };
 
 const Quiz: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { wordLists, selectedListId, selectWordList, updateWordMastery, updateWordExample } = useWordListStore();
-  const { addQuizResult } = useUserProgressStore();
-  const { cards, cardStates, createCardsFromWords, getCardByWordId, updateCardState } = useCardStore();
-  const { startSession, endSession, addReviewLog, incrementCorrect, incrementIncorrect, incrementReviewed } =
-    useReviewSessionStore();
+  const { wordLists, selectedListId, selectWordList, recordAnswer, updateWordExample, activeLanguage } =
+    useWordListStore();
+  const addQuizResult = useUserProgressStore((state) => state.addQuizResult);
+  const studyLanguage = activeLanguage || DEFAULT_STUDY_LANGUAGE;
+  const [germanLevel] = useGermanExampleLevel();
 
-  const locationState = (location.state as { dueWordIds?: string[]; mode?: string } | null) || null;
-  const isDueReviewMode = locationState?.mode === 'due-review';
-  const dueWordIds = locationState?.dueWordIds || [];
+  const locationState = location.state as QuizLocationState | null;
+  const [focus, setFocus] = useState(locationState?.focus ?? null);
+  const [prefs, setPrefs] = useState<QuizPrefs>(loadQuizPrefs);
+  const [setupError, setSetupError] = useState('');
+  const [preparing, setPreparing] = useState(false);
 
-  const [phase, setPhase] = useState<QuizPhase>('select-list');
-  const [quizType, setQuizType] = useState<QuizType>('multiple-choice');
-  const [quizDirection, setQuizDirection] = useState<'en-to-tr' | 'tr-to-en' | 'mixed'>('mixed');
-  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
-  const [answerSheet, setAnswerSheet] = useState<
-    { word: Word; userAnswer: string; correctAnswer: string; isCorrect: boolean }[]
-  >([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [correctCount, setCorrectCount] = useState(0);
-  const [wrongWords, setWrongWords] = useState<Word[]>([]);
-  const [startTime, setStartTime] = useState<Date | null>(null);
-  const [questionCount, setQuestionCount] = useState(10);
-  const [onlyDifficultWords, setOnlyDifficultWords] = useState(false);
-  const [useSM2Selection, setUseSM2Selection] = useState(true);
-  const [showExamples, setShowExamples] = useState(false);
-  const [showDefinitions, setShowDefinitions] = useState(false);
-  const [exampleMap, setExampleMap] = useState<Record<string, ExampleState>>({});
-  const [definitionMap, setDefinitionMap] = useState<
-    Record<string, { text?: string; loading?: boolean; error?: string }>
-  >({});
-  const sourceTagMapRef = useRef<Map<string, QuestionSourceTag>>(new Map());
-  const [hasAnswered, setHasAnswered] = useState(false);
-  const [examMode, setExamMode] = useState(false);
-  const allDifficultWords = React.useMemo(() => {
-    const map = new Map<string, Word>();
-    const unknown = wordLists.find((l) => l.id === 'unknown');
-    wordLists
-      .filter((l) => l.id !== 'unknown')
-      .forEach((l) =>
-        l.words
-          .filter((w) => w.incorrectCount > 0)
-          .forEach((w) => {
-            if (!map.has(w.id)) map.set(w.id, w);
-          })
-      );
-    unknown?.words.forEach((w) => {
-      if (!map.has(w.id)) map.set(w.id, w);
+  const [session, setSession] = useState<{ questions: QuizQuestion[]; words: Word[]; startedAt: number } | null>(null);
+  const [index, setIndex] = useState(0);
+  const [answers, setAnswers] = useState<AnswerRecord[]>([]);
+  const answeredRef = useRef(new Set<string>());
+  const quickStartedRef = useRef(false);
+
+  const [examples, setExamples] = useState<Record<string, LoadState>>({});
+  const [definitions, setDefinitions] = useState<Record<string, LoadState>>({});
+
+  const selectedList = wordLists.find((list) => list.id === selectedListId) ?? null;
+  const allWords = useMemo(() => uniqueWords(wordLists), [wordLists]);
+  const pool = useMemo(() => {
+    if (!focus) return selectedList ? selectedList.words : allWords;
+    const ids = new Set(focus.wordIds);
+    return uniqueWords(wordLists.map((list) => ({ ...list, words: list.words.filter((w) => ids.has(w.id)) })));
+  }, [focus, selectedList, allWords, wordLists]);
+  const title = focus?.title ?? selectedList?.title ?? 'Tüm kelimeler';
+
+  // Menüden tekrar gelindiğinde önceki odaklı set takılı kalmasın
+  useEffect(() => {
+    setFocus(locationState?.focus ?? null);
+  }, [location.key]);
+
+  const updatePrefs = (change: Partial<QuizPrefs>) => {
+    setSetupError('');
+    setPrefs((current) => {
+      const next = { ...current, ...change };
+      saveQuizPrefs(next);
+      return next;
     });
-    return Array.from(map.values());
-  }, [wordLists]);
-
-  const [flashcardWords, setFlashcardWords] = useState<Word[]>([]);
-  const [currentFlashcardIndex, setCurrentFlashcardIndex] = useState(0);
-  const [isFlipped, setIsFlipped] = useState(false);
-  const [flashcardDirection, setFlashcardDirection] = useState<'en-to-tr' | 'tr-to-en'>('en-to-tr');
-
-  const questionStartTimeRef = useRef<number>(0);
-  const totalQuestionsRef = useRef(0);
-  const quizStartedRef = useRef(false);
-
-  const selectedList = wordLists.find((l) => l.id === selectedListId);
-  const difficultWords =
-    selectedList?.words.filter((w) => w.incorrectCount > 0 || (w.correctCount > 0 && w.mastery < 50)) || [];
-
-  useEffect(() => {
-    if (selectedListId && !selectedList) {
-      // seçili liste bulunamadıysa yeniden seçim ekranına dön
-      setPhase('select-list');
-      selectWordList(null);
-    }
-  }, [selectedListId, selectedList, selectWordList]);
-
-  useEffect(() => {
-    if (isDueReviewMode && dueWordIds.length > 0) {
-      const allWords = wordLists.flatMap((l) => l.words);
-      const dueWords = allWords.filter((w) => dueWordIds.includes(w.id));
-      if (dueWords.length > 0) {
-        setFlashcardWords(dueWords);
-        setQuestionCount(dueWords.length);
-        if (wordLists.length > 0 && !selectedListId) selectWordList(wordLists[0].id);
-        setPhase('select-type');
-      }
-    }
-  }, [isDueReviewMode, dueWordIds, selectWordList, selectedListId, wordLists]);
-
-  useEffect(() => {
-    if (!quizStartedRef.current && selectedListId && wordLists.find((l) => l.id === selectedListId)) {
-      setPhase('select-type');
-    }
-  }, [selectedListId, wordLists]);
-
-  useEffect(() => {
-    if (selectedList && selectedList.words.length > 0) {
-      createCardsFromWords(selectedList.words);
-    }
-  }, [selectedList, createCardsFromWords]);
-
-  useEffect(() => {
-    if (quizType === 'synonym') {
-      setQuizDirection('en-to-tr');
-    }
-  }, [quizType]);
-
-  useEffect(() => {
-    if (quizType !== 'multiple-choice' && examMode) {
-      setExamMode(false);
-    }
-  }, [quizType, examMode]);
-
-  // Test modunda örnek cümle zorla kapalı
-  useEffect(() => {
-    if (examMode) setShowExamples(false);
-  }, [examMode]);
-
-  useEffect(() => {
-    if (!showExamples) return;
-    if (quizType !== 'multiple-choice') return;
-    if (questions.length === 0) return;
-    if (currentIndex >= questions.length) return;
-    const q = questions[currentIndex];
-    const dir = (q.direction as string) || 'en-to-tr';
-    if (dir === 'tr-to-en') return; // TR -> EN ise örnek cümle alma
-    const key = `${q.word.id}-${dir}`;
-    const lang = dir === 'tr-to-en' ? 'tr' : 'en';
-    const stored = getStoredExample(q.word, lang);
-    if (stored?.sentence) {
-      setExampleMap((prev) => ({
-        ...prev,
-        [key]: { ...stored, loading: false, error: undefined, lang },
-      }));
-      return;
-    }
-    const existing = exampleMap[key];
-    if (existing?.sentence || existing?.loading) return;
-    // fire and forget
-    setExampleMap((prev) => ({ ...prev, [key]: { ...prev[key], loading: true, error: undefined } }));
-    fetch('/api/example', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ word: lang === 'tr' ? q.word.turkish : q.word.english, lang })
-    })
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) {
-          if (res.status === 429) {
-            throw new Error('429: Rate limit aşıldı, lütfen biraz sonra tekrar dene.');
-          }
-          throw new Error(data?.error || 'Örnek alınamadı');
-        }
-        setExampleMap((prev) => ({
-          ...prev,
-          [key]: { sentence: data.sentence, translation: data.translation, loading: false, lang }
-        }));
-        updateWordExample(q.word.id, {
-          sentence: data.sentence,
-          translation: data.translation,
-          lang,
-          model: modelForExamples,
-          updatedAt: new Date(),
-        });
-      })
-      .catch((err) => {
-        setExampleMap((prev) => ({
-          ...prev,
-          [key]: { loading: false, error: err instanceof Error ? err.message : 'Örnek alınamadı' }
-        }));
-      });
-  }, [showExamples, questions, currentIndex, updateWordExample]);
-
-  // Definition otomatik yükleme (showDefinitions açıksa ve soru yönü en->tr ise)
-  useEffect(() => {
-    if (!showDefinitions) return;
-    if (quizType !== 'multiple-choice') return;
-    if (questions.length === 0) return;
-    if (currentIndex >= questions.length) return;
-    const q = questions[currentIndex];
-    // Soru yönü tr->en ise definition yükleme (İngilizce tanım sadece İngilizce soru için mantıklı)
-    const direction = (q.direction as string) || 'en-to-tr';
-    if (direction === 'tr-to-en') return;
-    
-    const defKey = q.word.id;
-    const existing = definitionMap[defKey];
-    if (existing?.text || existing?.loading) return;
-    
-    // Excel'den gelen englishDefinition varsa onu kullan (API'ye gitme)
-    if (q.word.englishDefinition) {
-      setDefinitionMap((prev) => ({
-        ...prev,
-        [defKey]: { text: q.word.englishDefinition, loading: false }
-      }));
-      return;
-    }
-    
-    // API'den definition al
-    setDefinitionMap((prev) => ({ ...prev, [defKey]: { ...prev[defKey], loading: true, error: undefined } }));
-    fetch('/api/definition', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ word: q.word.english })
-    })
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.error || 'Tanım alınamadı');
-        }
-        setDefinitionMap((prev) => ({
-          ...prev,
-          [defKey]: { text: data.definition, loading: false }
-        }));
-      })
-      .catch((err) => {
-        setDefinitionMap((prev) => ({
-          ...prev,
-          [defKey]: { loading: false, error: err instanceof Error ? err.message : 'Tanım alınamadı' }
-        }));
-      });
-  }, [showDefinitions, questions, currentIndex]);
-
-
-  useEffect(() => {
-    setHasAnswered(false);
-  }, [currentIndex, questions]);
-
-  const getOptionMeaning = (option: string) => {
-    const list = selectedList;
-    if (!list) return '';
-    const lower = option.trim().toLowerCase();
-    const matchTr = list.words.find((w) => w.turkish.trim().toLowerCase() === lower);
-    if (matchTr) return matchTr.english;
-    const matchEn = list.words.find((w) => w.english.trim().toLowerCase() === lower);
-    if (matchEn) return matchEn.turkish;
-    return '';
   };
 
-  const startQuiz = () => {
-    if (!selectedList || !selectedList.words.length) {
-      setPhase('select-list');
-      return;
-    }
-    if (examMode) setShowExamples(false);
-    let wordsToUse: Word[];
+  const isStored = useCallback(
+    (word: Word) =>
+      isStoredExampleCurrent(word.exampleSentence, word.exampleLang, word.exampleModel, studyLanguage, germanLevel),
+    [studyLanguage, germanLevel]
+  );
 
-    if (onlyDifficultWords) {
-      wordsToUse = allDifficultWords.length > 0 ? allDifficultWords : difficultWords;
-    } else if (useSM2Selection && cards.length > 0) {
-      wordsToUse = selectWordsForReview(selectedList.words, cardStates, cards, {
-        limit: questionCount,
-        newCardLimit: Math.ceil(questionCount / 3),
-        shuffle: true
-      });
-    } else {
-      wordsToUse = selectWordsSimple(selectedList.words, { limit: questionCount, prioritizeDifficult: true });
-    }
-
-    if (quizType === 'synonym') {
-      const eligible = wordsToUse.filter((w) => (w.synonyms || []).length > 0);
-      if (eligible.length === 0) {
-        window.alert('Bu listede eş anlamlı bulunamadı. Önce eş anlamlıları üretmelisin.');
-        return;
-      }
-      wordsToUse = eligible;
-    }
-
-    // Dengeli dağılım: %20 en az sorulan, %20 yanlış yapılan, %60 rastgele
-    const balanced = selectBalancedMix(wordsToUse, Math.min(questionCount, wordsToUse.length));
-    const sourceMap = new Map<string, QuestionSourceTag>();
-    balanced.forEach((b) => sourceMap.set(b.word.id, b.source));
-    sourceTagMapRef.current = sourceMap;
-    const wordsOnly = balanced.map((b) => b.word);
-
-    const count = Math.min(questionCount, wordsOnly.length);
-    quizStartedRef.current = true;
-    startSession(selectedListId || '', count);
-    setStartTime(new Date());
-    questionStartTimeRef.current = Date.now();
-    setCorrectCount(0);
-    setWrongWords([]);
-    setExampleMap({});
-    setDefinitionMap({});
-    sourceTagMapRef.current = new Map();
-    setCurrentIndex(0);
-    setAnswerSheet([]);
-    totalQuestionsRef.current = count;
-
-    if (quizType === 'matching') {
-      setFlashcardWords(wordsToUse.slice(0, 8));
-      setPhase('quiz');
-      return;
-    }
-
-    if (quizType === 'flashcard') {
-      setFlashcardWords(wordsToUse.slice(0, count));
-      setCurrentFlashcardIndex(0);
-      setIsFlipped(false);
-      setFlashcardDirection(Math.random() < 0.5 ? 'en-to-tr' : 'tr-to-en');
-      setPhase('quiz');
-      return;
-    }
-
-    const allWordsPool = quizType === 'synonym' ? selectedList.words : wordsToUse;
-    const generated = generateQuiz(wordsOnly, quizType, count, quizDirection, allWordsPool).map((q) => ({
-      ...q,
-      sourceTag: sourceMap.get(q.word.id)
-    })) as any;
-    setQuestions(generated);
-    totalQuestionsRef.current = generated.length;
-    setPhase('quiz');
-  };
-
-  const finishQuiz = (finalCorrect: number, finalTotal: number, finalWrong: Word[]) => {
-    const endTime = new Date();
-    const duration = startTime ? Math.round((endTime.getTime() - startTime.getTime()) / 1000) : 0;
-    quizStartedRef.current = false;
-    endSession();
-    addQuizResult({
-      sessionId: crypto.randomUUID(),
-      wordListId: selectedListId || '',
-      wordListTitle: selectedList?.title || '',
-      quizType,
-      totalQuestions: finalTotal,
-      correctAnswers: finalCorrect,
-      incorrectAnswers: finalTotal - finalCorrect,
-      score: calculateScore(finalCorrect, finalTotal),
-      duration,
-      wrongWords: finalWrong
-    });
-    navigate('/results', {
-      state: {
-        score: calculateScore(finalCorrect, finalTotal),
-        correct: finalCorrect,
-        total: finalTotal,
-        wrongWords: finalWrong,
-        quizType,
-        duration,
-        answerSheet,
-        examMode
+  const buildSentenceQuestions = async (words: Word[]): Promise<QuizQuestion[]> => {
+    const ready = new Map<string, { sentence: string; translation: string }>();
+    words.forEach((word) => {
+      if (isStored(word) && word.exampleSentence && word.exampleTranslation) {
+        ready.set(word.id, { sentence: word.exampleSentence, translation: word.exampleTranslation });
       }
     });
-  };
-
-  const handleFinishEarly = () => {
-    const total = totalQuestionsRef.current || questions.length || flashcardWords.length || 0;
-    const effectiveTotal = Math.max(currentIndex + 1, total);
-    finishQuiz(correctCount, effectiveTotal, wrongWords);
-  };
-
-  const updateSM2CardState = (word: Word, isCorrect: boolean, responseTimeMs: number) => {
-    const card = getCardByWordId(word.id);
-    if (!card) return;
-    const quality = estimateQualityFromResponse(responseTimeMs, isCorrect);
-    updateCardState(card.id, quality, responseTimeMs);
-    addReviewLog({
-      cardId: card.id,
-      wordId: word.id,
-      responseTimeMs,
-      quality,
-      questionType: quizType,
-      wasCorrect: isCorrect
-    });
-    incrementReviewed();
-    if (isCorrect) incrementCorrect();
-    else incrementIncorrect();
-  };
-
-  const handleAnswer = (
-    isCorrect: boolean,
-    word: Word,
-    userAnswer: string,
-    direction: 'en-to-tr' | 'tr-to-en' | undefined
-  ) => {
-    const responseTimeMs = Date.now() - questionStartTimeRef.current;
-    if (selectedListId) updateWordMastery(selectedListId, word.id, isCorrect);
-    updateSM2CardState(word, isCorrect, responseTimeMs);
-
-    const newCorrect = isCorrect ? correctCount + 1 : correctCount;
-    const newWrong = isCorrect ? wrongWords : [...wrongWords, word];
-    setCorrectCount(newCorrect);
-    setWrongWords(newWrong);
-    const currentQuestion = questions[currentIndex];
-    const correctAnswer = currentQuestion?.correctAnswer || (direction === 'tr-to-en' ? word.english : word.turkish);
-    setAnswerSheet((prev) => [
-      ...prev,
-      { word, userAnswer, correctAnswer, isCorrect }
-    ]);
-    setHasAnswered(true);
-  };
-
-  const handleFlashcardAnswer = (knew: boolean) => {
-    const currentWord = flashcardWords[currentFlashcardIndex];
-    const totalCards = flashcardWords.length;
-    const responseTimeMs = Date.now() - questionStartTimeRef.current;
-    if (selectedListId) updateWordMastery(selectedListId, currentWord.id, knew);
-    updateSM2CardState(currentWord, knew, responseTimeMs);
-
-    const newCorrect = knew ? correctCount + 1 : correctCount;
-    const newWrong = knew ? wrongWords : [...wrongWords, currentWord];
-    setCorrectCount(newCorrect);
-    setWrongWords(newWrong);
-    setIsFlipped(false);
-
-    const isLastCard = currentFlashcardIndex >= totalCards - 1;
-    if (isLastCard) {
-      setTimeout(() => finishQuiz(newCorrect, totalCards, newWrong), 1000);
-    } else {
-      setTimeout(() => {
-        setCurrentFlashcardIndex((prev) => prev + 1);
-        setFlashcardDirection(Math.random() < 0.5 ? 'en-to-tr' : 'tr-to-en');
-        questionStartTimeRef.current = Date.now();
-      }, 1000);
-    }
-  };
-
-  const handleMatchingWordResult = (wordId: string, isCorrect: boolean) => {
-    const word = selectedList?.words.find((w) => w.id === wordId);
-    if (!word) return;
-    const responseTimeMs = Date.now() - questionStartTimeRef.current;
-    updateSM2CardState(word, isCorrect, responseTimeMs);
-    questionStartTimeRef.current = Date.now();
-  };
-
-  const handleMatchingComplete = (correct: number, total: number, wrong: Word[]) => {
-    finishQuiz(correct, total, wrong);
-  };
-
-  const goNextQuestion = (force = false) => {
-    if (!force && !hasAnswered) return;
-    const isLast = currentIndex >= questions.length - 1;
-    if (isLast) {
-      const total = totalQuestionsRef.current || questions.length;
-      finishQuiz(correctCount, total, wrongWords);
-    } else {
-      setCurrentIndex((prev) => prev + 1);
-      questionStartTimeRef.current = Date.now();
-      setHasAnswered(false);
-    }
-  };
-
-  // Test modunda (sadece çoktan seçmeli) cevaplandıktan sonra otomatik geç
-  useEffect(() => {
-    if (examMode && quizType === 'multiple-choice' && hasAnswered) {
-      const id = setTimeout(() => goNextQuestion(true), 300);
-      return () => clearTimeout(id);
-    }
-  }, [examMode, quizType, hasAnswered]);
-
-  const handleExitQuiz = () => {
-    if (window.confirm('Quizden çıkmak istiyor musun? İlerlemen kaybolacak.')) {
-      quizStartedRef.current = false;
-      endSession();
-      setPhase('select-type');
-      setCurrentIndex(0);
-      setCorrectCount(0);
-      setWrongWords([]);
-      setStartTime(null);
-    }
-  };
-
-  // select list
-  if (phase === 'select-list') {
-    return (
-      <div className="quiz-container">
-        <h1 style={{ marginBottom: '30px', textAlign: 'center' }}>Liste Seç</h1>
-        {wordLists.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-state-icon">📂</div>
-            <p>Henüz kelime listesi yok.</p>
-            <button className="btn btn-primary" onClick={() => navigate('/word-lists')} style={{ marginTop: '20px' }}>
-              Liste Yükle
-            </button>
-          </div>
-        ) : (
-          <div className="wordlist-grid">
-            {wordLists.map((list) => (
-              <div
-                key={list.id}
-                className={`wordlist-card ${selectedListId === list.id ? 'selected' : ''}`}
-                onClick={() => {
-                  selectWordList(list.id);
-                  setPhase('select-type');
-                }}
-              >
-                <h3>{list.title}</h3>
-                <p>{list.words.length} kelime</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // select type/settings
-  
-  // select type/settings
-  if (phase === 'select-type') {
-    const maxQuestions = selectedList?.words.length || 10;
-    const directionDisabled = quizType === 'synonym';
-    return (
-      <div className="quiz-container">
-        <h1 style={{ marginBottom: '10px', textAlign: 'center' }}>Quiz Ayarları</h1>
-        <p style={{ textAlign: 'center', color: 'var(--text-secondary)', marginBottom: '30px' }}>
-          {selectedList?.title} - {selectedList?.words.length} kelime
-        </p>
-
-        <div style={{ maxWidth: '520px', margin: '0 auto' }}>
-          <div style={{ marginBottom: '30px' }}>
-            <label style={{ display: 'block', marginBottom: '10px', fontWeight: '600' }}>
-              Soru Sayısı: {questionCount}
-            </label>
-            <input
-              type="range"
-              min="5"
-              max={maxQuestions}
-              value={questionCount}
-              onChange={(e) => setQuestionCount(parseInt(e.target.value))}
-              style={{ width: '100%' }}
-            />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.9rem', color: 'var(--text-muted)' }}>
-              <span>5</span>
-              <span>{maxQuestions}</span>
-            </div>
-          </div>
-
-          <div style={{ marginBottom: '30px' }}>
-            <label style={{ display: 'block', marginBottom: '15px', fontWeight: '600' }}>Quiz Tipi Seç</label>
-            <div className="quiz-type-grid">
-              {[
-                { type: 'multiple-choice' as QuizType, icon: '❓', label: 'Çoktan Seçmeli' },
-                { type: 'flashcard' as QuizType, icon: '🃏', label: 'Flashcard' },
-                { type: 'matching' as QuizType, icon: '🔗', label: 'Eşleşme' },
-                { type: 'write' as QuizType, icon: '⌨️', label: 'Yazarak Cevap' },
-                { type: 'synonym' as QuizType, icon: '🔁', label: 'Eş Anlamlı' }
-              ].map(({ type, icon, label }) => (
-                <div
-                  key={type}
-                  className={`quiz-type-card ${quizType === type ? 'selected' : ''}`}
-                  onClick={() => setQuizType(type)}
-                >
-                  <span className="quiz-type-icon">{icon}</span>
-                  <span className="quiz-type-label">{label}</span>
-                </div>
-              ))}
-            </div>
-        <div style={{ marginTop: '10px', display: 'flex', gap: '10px', alignItems: 'center' }}>
-          {(() => {
-            const testToggleEnabled = quizType === 'multiple-choice';
-            return (
-              <div
-                    className={`toggle-shell ${examMode ? 'enabled' : 'disabled'}`}
-                    onClick={() => {
-                      if (!testToggleEnabled) return;
-                      setExamMode(!examMode);
-                    }}
-                    style={{
-                      cursor: testToggleEnabled ? 'pointer' : 'not-allowed',
-                      opacity: testToggleEnabled ? 1 : 0.45,
-                      filter: testToggleEnabled ? 'none' : 'blur(0.3px)'
-                    }}
-                  >
-                    <div className="toggle-knob" />
-                  </div>
-                );
-              })()}
-              <div style={{ color: 'var(--text-secondary)' }}>
-                Test modu (geri bildirim gizli, sonuç tablosu açık)
-              </div>
-            </div>
-          </div>
-
-          <div style={{ marginBottom: '24px' }}>
-            <label style={{ display: 'block', marginBottom: '12px', fontWeight: '600' }}>Soru yönü</label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }}>
-              {[
-                { value: 'mixed' as const, label: 'Karışık' },
-                { value: 'en-to-tr' as const, label: 'İng → Tr' },
-                { value: 'tr-to-en' as const, label: 'Tr → İng' }
-              ].map((item) => (
-                <button
-                  key={item.value}
-                  onClick={() => {
-                    if (directionDisabled) return;
-                    setQuizDirection(item.value);
-                  }}
-                  className={`btn ${quizDirection === item.value ? 'btn-primary' : 'btn-outline'}`}
-                  disabled={directionDisabled}
-                  style={{
-                    width: '100%',
-                    padding: '10px 12px',
-                    cursor: directionDisabled ? 'not-allowed' : 'pointer',
-                    opacity: directionDisabled ? 0.5 : 1
-                  }}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div
-            style={{
-              marginBottom: '20px',
-              padding: '12px 14px',
-              background: '#002035',
-              border: '1px solid var(--border)',
-              borderRadius: '12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '10px',
-              opacity: quizType === 'multiple-choice' ? 1 : 0.5
-            }}
-          >
-            <div>
-              <div style={{ fontWeight: '700', marginBottom: '6px' }}>Örnek cümle (Gemini)</div>
-              <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-                Quiz başlamadan örnek cümleler hazırlanır; çeviri yanıt sonrasında gösterilir.
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center' }}>
-              <div
-                className={`toggle-shell ${showExamples && quizType === 'multiple-choice' && !examMode ? 'enabled' : 'disabled'}`}
-                style={{ cursor: quizType === 'multiple-choice' && !examMode ? 'pointer' : 'not-allowed', opacity: examMode ? 0.5 : 1 }}
-                onClick={() => {
-                  if (quizType !== 'multiple-choice' || examMode) return;
-                  setShowExamples((v) => !v);
-                }}
-              >
-                <div className="toggle-knob" />
-              </div>
-            </div>
-          </div>
-
-          <div
-            style={{
-              marginBottom: '20px',
-              padding: '12px 14px',
-              background: '#002035',
-              border: '1px solid var(--border)',
-              borderRadius: '12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '10px',
-              opacity: quizType === 'multiple-choice' ? 1 : 0.5
-            }}
-          >
-            <div>
-              <div style={{ fontWeight: '700', marginBottom: '6px' }}>🇬🇧 İngilizce Tanım</div>
-              <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-                Kelimenin İngilizce açıklamasını (definition) göster.
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center' }}>
-              <div
-                className={`toggle-shell ${showDefinitions && quizType === 'multiple-choice' && !examMode ? 'enabled' : 'disabled'}`}
-                style={{ cursor: quizType === 'multiple-choice' && !examMode ? 'pointer' : 'not-allowed', opacity: examMode ? 0.5 : 1 }}
-                onClick={() => {
-                  if (quizType !== 'multiple-choice' || examMode) return;
-                  setShowDefinitions((v) => !v);
-                }}
-              >
-                <div className="toggle-knob" />
-              </div>
-            </div>
-          </div>
-
-          <div
-            style={{
-              marginBottom: '30px',
-              padding: '15px 20px',
-              background: onlyDifficultWords ? 'rgba(239, 68, 68, 0.16)' : '#111a2d',
-              borderRadius: '12px',
-              border: onlyDifficultWords ? '2px solid var(--danger)' : '1px solid var(--border)',
-              cursor: 'pointer',
-              transition: 'all 0.2s ease'
-            }}
-            onClick={() => setOnlyDifficultWords(!onlyDifficultWords)}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ fontWeight: '600', marginBottom: '5px' }}>Zor Kelimeler</div>
-                <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-                  Sadece daha once hata yapilan kelimeler ({allDifficultWords.length} kelime)
-                </div>
-              </div>
-              <div
-                className={`toggle-shell ${onlyDifficultWords ? 'enabled' : 'disabled'}`}
-              >
-                <div className="toggle-knob" />
-              </div>
-            </div>
-          </div>
-
-          <button
-            className="btn btn-primary btn-lg"
-            onClick={startQuiz}
-            style={{ width: '100%', marginTop: '20px' }}
-            disabled={onlyDifficultWords && (allDifficultWords.length === 0 && difficultWords.length === 0)}
-          >
-            Quiz'i Başlat
-          </button>
-
-          <button
-            className="btn btn-outline"
-            onClick={() => {
-              quizStartedRef.current = false;
-              selectWordList(null);
-              setPhase('select-list');
-            }}
-            style={{ width: '100%', marginTop: '12px' }}
-          >
-            Farklı Liste Seç
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-// quiz phase
-  if (phase === 'quiz' && selectedList) {
-    if (quizType === 'matching') {
-      const wordsForMatching =
-        flashcardWords.length > 0 ? flashcardWords : (onlyDifficultWords ? difficultWords : selectedList.words).slice(0, 8);
-      return (
-        <Matching
-          words={wordsForMatching}
-          onComplete={handleMatchingComplete}
-          onExit={handleExitQuiz}
-          onWordResult={(wordId, isCorrect) => {
-            if (selectedListId) updateWordMastery(selectedListId, wordId, isCorrect);
-            handleMatchingWordResult(wordId, isCorrect);
-          }}
-        />
-      );
-    }
-
-    if (quizType === 'flashcard' && flashcardWords.length > 0) {
-      const currentWord = flashcardWords[currentFlashcardIndex];
-      const remaining = flashcardWords.length - currentFlashcardIndex;
-      return (
-        <div className="quiz-container">
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
-            <button className="quiz-exit-btn" onClick={handleExitQuiz} title="Quizden çık">
-              ✖
-            </button>
-            <button className="btn btn-outline btn-sm" onClick={handleFinishEarly}>
-              Testi Bitir
-            </button>
-          </div>
-
-          <div className="quiz-header">
-            <div className="quiz-progress">
-              <div className="quiz-progress-bar" style={{ width: `${((currentFlashcardIndex + 1) / flashcardWords.length) * 100}%` }} />
-            </div>
-            <Timer startTime={startTime} />
-          </div>
-
-          <div style={{ textAlign: 'center', marginBottom: '10px', color: 'var(--text-secondary)' }}>
-            Kart {currentFlashcardIndex + 1} / {flashcardWords.length} · Kalan: {remaining}
-          </div>
-
-          <div className="flashcard-container">
-            <div className={`flashcard ${isFlipped ? 'flipped' : ''}`} onClick={() => setIsFlipped(!isFlipped)}>
-              <div className="flashcard-front">
-                <span className="flashcard-label">{flashcardDirection === 'en-to-tr' ? 'İngilizce' : 'Türkçe'}</span>
-                <span>{flashcardDirection === 'en-to-tr' ? currentWord.english : currentWord.turkish}</span>
-              </div>
-              <div className="flashcard-back">
-                <span className="flashcard-label">{flashcardDirection === 'en-to-tr' ? 'Türkçe' : 'İngilizce'}</span>
-                <span>{flashcardDirection === 'en-to-tr' ? currentWord.turkish : currentWord.english}</span>
-              </div>
-            </div>
-
-            {!isFlipped && <p className="flashcard-tip">Kartı çevirmek için tıkla</p>}
-            {isFlipped && (
-              <div className="flashcard-controls">
-                <button className="btn btn-danger" onClick={() => handleFlashcardAnswer(false)}>
-                  Bilmedim
-                </button>
-                <button className="btn btn-secondary" onClick={() => handleFlashcardAnswer(true)}>
-                  Bildim
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'center', gap: '30px', marginTop: '30px', fontSize: '1.05rem' }}>
-            <div style={{ color: 'var(--success)' }}>Doğru: {correctCount}</div>
-            <div style={{ color: 'var(--danger)' }}>Yanlış: {wrongWords.length}</div>
-          </div>
-        </div>
-      );
-    }
-
-    if (quizType === 'write' && questions.length > 0 && currentIndex < questions.length) {
-      const currentQuestion = questions[currentIndex];
-      return (
-        <div className="quiz-container">
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
-            <button className="quiz-exit-btn" onClick={handleExitQuiz} title="Quizden cik">
-              X
-            </button>
-            <button className="btn btn-outline btn-sm" onClick={handleFinishEarly}>
-              Testi Bitir
-            </button>
-          </div>
-
-          <div className="quiz-header">
-            <div className="quiz-progress">
-              <div className="quiz-progress-bar" style={{ width: `${((currentIndex + 1) / questions.length) * 100}%` }} />
-            </div>
-            <Timer startTime={startTime} />
-          </div>
-
-          <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-            <span className="quiz-counter">
-              Soru {currentIndex + 1} / {questions.length}
-            </span>
-          </div>
-
-          <TypeAnswer
-            key={currentQuestion.id}
-            question={currentQuestion}
-            onAnswer={(isCorrect, word, userAnswer, direction) => {
-              handleAnswer(isCorrect, word, userAnswer, direction);
-            }}
-          />
-
-          <div style={{ display: 'flex', justifyContent: 'center', marginTop: '16px' }}>
-            <button
-              className="btn btn-primary"
-              onClick={() => goNextQuestion()}
-              disabled={!hasAnswered}
-            >
-              {currentIndex >= questions.length - 1 ? 'Bitir' : 'Sonraki Soru'}
-            </button>
-          </div>
-
-          {!examMode && (
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'center',
-                gap: '30px',
-                marginTop: '20px',
-                fontSize: '1rem',
-              }}
-            >
-              <div style={{ color: 'var(--success)' }}>Doğru: {correctCount}</div>
-              <div style={{ color: 'var(--danger)' }}>Yanlış: {wrongWords.length}</div>
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    // multiple choice
-    if (questions.length > 0 && currentIndex < questions.length) {
-      const currentQuestion = questions[currentIndex];
-      const isSynonymQuestion = currentQuestion.questionType === 'synonym';
-      const dir = (currentQuestion.direction as string) || 'en-to-tr';
-      const exampleKey = `${currentQuestion.word.id}-${dir}`;
-      const exampleState = exampleMap[exampleKey];
-      const allowExample = showExamples && !examMode && dir !== 'tr-to-en' && !isSynonymQuestion;
-
-      const requestExample = async (force = false) => {
-        if (!showExamples || dir === 'tr-to-en') return;
-        const lang = dir === 'tr-to-en' ? 'tr' : 'en';
-        const stored = getStoredExample(currentQuestion.word, lang);
-        if (stored?.sentence && !force) {
-          setExampleMap((prev) => ({
-            ...prev,
-            [exampleKey]: { ...stored, loading: false, error: undefined, lang },
-          }));
-          return;
-        }
-        if (exampleState?.loading) return;
-        setExampleMap((prev) => ({ ...prev, [exampleKey]: { ...prev[exampleKey], loading: true, error: undefined } }));
-        try {
-          const res = await fetch('/api/example', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              word: lang === 'tr' ? currentQuestion.word.turkish : currentQuestion.word.english,
-              lang
-            })
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            throw new Error(data?.error || 'İstek başarısız');
-          }
-          setExampleMap((prev) => ({
-            ...prev,
-            [exampleKey]: { sentence: data.sentence, translation: data.translation, loading: false }
-          }));
-          updateWordExample(currentQuestion.word.id, {
-            sentence: data.sentence,
-            translation: data.translation,
-            lang,
-            model: modelForExamples,
+    const missing = words.filter((word) => !ready.has(word.id));
+    for (let offset = 0; offset < missing.length; offset += SENTENCE_BATCH) {
+      const batch = missing.slice(offset, offset + SENTENCE_BATCH);
+      try {
+        const data = await postJson(
+          '/api/sentence-exercises',
+          { level: germanLevel, words: batch.map((w) => ({ id: w.id, word: w.english, meaning: w.turkish })) },
+          'Cümleler hazırlanamadı.'
+        );
+        (data.exercises || []).forEach((item: { id?: string; sentence?: string; translation?: string }) => {
+          const sentence = item.sentence?.trim();
+          const translation = item.translation?.trim();
+          if (!item.id || !sentence || !translation) return;
+          ready.set(item.id, { sentence, translation });
+          updateWordExample(item.id, {
+            sentence,
+            translation,
+            lang: 'de',
+            model: getExampleModelLabel('de', germanLevel),
             updatedAt: new Date(),
           });
-        } catch (err) {
-          setExampleMap((prev) => ({
-            ...prev,
-            [exampleKey]: { loading: false, error: err instanceof Error ? err.message : 'Örnek cümle alınamadı.' }
-          }));
-        }
-      };
-
-      const defKey = currentQuestion.word.id;
-      const defState = definitionMap[defKey];
-      // İngilizce tanım sadece en->tr yönünde gösterilsin
-      const allowDefinition = showDefinitions && !examMode && dir === 'en-to-tr' && !isSynonymQuestion;
-
-      return (
-        <div className="quiz-container">
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
-            <button className="quiz-exit-btn" onClick={handleExitQuiz} title="Quizden çık">
-              ✖
-            </button>
-            <button className="btn btn-outline btn-sm" onClick={handleFinishEarly}>
-              Testi Bitir
-            </button>
-          </div>
-
-          <div className="quiz-header">
-            <div className="quiz-progress">
-              <div className="quiz-progress-bar" style={{ width: `${((currentIndex + 1) / questions.length) * 100}%` }} />
-            </div>
-            <Timer startTime={startTime} />
-          </div>
-
-          <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-            <span className="quiz-counter">
-              Soru {currentIndex + 1} / {questions.length}
-            </span>
-          </div>
-
-          <MultipleChoice
-            key={currentQuestion.id}
-            question={currentQuestion}
-            onAnswer={(isCorrect, word, userAnswer, direction) => handleAnswer(isCorrect, word, userAnswer, direction)}
-            optionMeaning={!isSynonymQuestion ? getOptionMeaning : undefined}
-            example={allowExample ? exampleState : undefined}
-            onRequestExample={
-              allowExample ? (force?: boolean) => requestExample(force ?? false) : undefined
-            }
-            definition={allowDefinition ? defState : undefined}
-            debugInfo={allowExample ? exampleState?.error || null : null}
-            examMode={examMode}
-          />
-
-          <div style={{ display: 'flex', justifyContent: 'center', marginTop: '16px' }}>
-            <button
-              className="btn btn-primary"
-              onClick={() => goNextQuestion()}
-              disabled={examMode || !hasAnswered}
-              style={examMode ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
-            >
-              {currentIndex >= questions.length - 1 ? 'Bitir' : 'Sonraki Soru'}
-            </button>
-          </div>
-
-          {!examMode && (
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'center',
-                gap: '30px',
-                marginTop: '20px',
-                fontSize: '1rem'
-              }}
-            >
-              <div style={{ color: 'var(--success)' }}>Doğru: {correctCount}</div>
-              <div style={{ color: 'var(--danger)' }}>Yanlış: {wrongWords.length}</div>
-            </div>
-          )}
-        </div>
-      );
+        });
+      } catch (err) {
+        if (ready.size === 0) throw err;
+      }
     }
+    return words.flatMap((word) => {
+      const item = ready.get(word.id);
+      return item
+        ? [{
+            id: `sentence-${word.id}`,
+            word,
+            questionType: 'sentence-builder' as const,
+            question: item.translation,
+            correctAnswer: item.sentence,
+            direction: 'tr-to-en' as const,
+          }]
+        : [];
+    });
+  };
+
+  const startQuiz = async (choice = prefs.choice) => {
+    const { type, direction } = prefs;
+    const candidates = type === 'synonym' ? pool.filter((w) => usableSynonyms(w).length > 0) : pool;
+    const limit = questionLimit(prefs, candidates.length);
+    const words = focus ? shuffleArray(candidates).slice(0, limit) : pickQuizWords(candidates, limit, choice);
+    if (words.length === 0) {
+      setSetupError(
+        type === 'synonym'
+          ? 'Bu kaynakta eş anlamlısı olan kelime yok. Başka bir liste veya soru tipi seç.'
+          : 'Bu kaynakta henüz yanlış yaptığın kelime yok. "Önce yeni kelimeler" ile devam edebilirsin.'
+      );
+      return;
+    }
+
+    let questions: QuizQuestion[] = [];
+    if (type === 'sentence-builder') {
+      setPreparing(true);
+      try {
+        questions = await buildSentenceQuestions(words);
+        if (questions.length === 0) throw new Error('Bu kelimeler için cümle hazırlanamadı.');
+      } catch (err) {
+        setSetupError((err as Error).message);
+        return;
+      } finally {
+        setPreparing(false);
+      }
+    } else if (type !== 'matching') {
+      // Yanlış şıklar bütün kelimelerden gelir; küçük setlerde şıklar tekrar etmez
+      questions = generateQuiz(words, type, direction, uniqueWords([...wordLists, { ...wordLists[0], words }]));
+    }
+
+    answeredRef.current.clear();
+    setSetupError('');
+    setExamples({});
+    setDefinitions({});
+    setAnswers([]);
+    setIndex(0);
+    setSession({ questions, words, startedAt: Date.now() });
+    window.scrollTo(0, 0);
+  };
+
+  useEffect(() => {
+    if (!locationState?.quick || quickStartedRef.current || allWords.length === 0) return;
+    quickStartedRef.current = true;
+    startQuiz('fresh');
+  }, [locationState?.quick, allWords.length]);
+
+  useEffect(() => {
+    document.body.classList.toggle('in-quiz', Boolean(session));
+    return () => document.body.classList.remove('in-quiz');
+  }, [session]);
+
+  const finish = (records: AnswerRecord[]) => {
+    if (!session) return;
+    if (records.length === 0) {
+      setSession(null);
+      return;
+    }
+    const correct = records.filter((record) => record.isCorrect).length;
+    const duration = Math.round((Date.now() - session.startedAt) / 1000);
+    addQuizResult({
+      wordListId: focus ? 'focus' : selectedListId || 'all',
+      wordListTitle: title,
+      language: studyLanguage,
+      quizType: prefs.type,
+      totalQuestions: records.length,
+      correctAnswers: correct,
+      incorrectAnswers: records.length - correct,
+      score: calculateScore(correct, records.length),
+      duration,
+    });
+    const state: ResultsState = { answers: records, quizType: prefs.type, duration, title };
+    navigate('/results', { state, replace: true });
+  };
+
+  const question = session?.questions[index];
+
+  const handleAnswer = (isCorrect: boolean, word: Word, userAnswer: string) => {
+    if (!question || answeredRef.current.has(question.id)) return;
+    answeredRef.current.add(question.id);
+    recordAnswer(word, isCorrect);
+    const next = [...answers, { word, userAnswer, correctAnswer: question.correctAnswer, isCorrect }];
+    setAnswers(next);
+    if (prefs.type === 'flashcard') advance(next);
+  };
+
+  const advance = (records: AnswerRecord[]) => {
+    if (!session) return;
+    if (index >= session.questions.length - 1) finish(records);
+    else setIndex(index + 1);
+  };
+
+  const hasAnswered = answers.length > index;
+  const examMode = prefs.examMode && prefs.type === 'multiple-choice';
+
+  // Test modunda işaretlenen soru geri bildirim göstermeden geçer
+  useEffect(() => {
+    if (!examMode || !hasAnswered || !session) return;
+    const id = window.setTimeout(() => advance(answers), 300);
+    return () => window.clearTimeout(id);
+  }, [examMode, hasAnswered]);
+
+  useEffect(() => {
+    if (!session || examMode || !hasAnswered) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' || (event.target as HTMLElement).closest('button, a, [role="dialog"]')) return;
+      event.preventDefault();
+      advance(answers);
+    };
+    // Cevabı gönderen Enter aynı anda sonraki soruya geçirmesin
+    const id = window.setTimeout(() => window.addEventListener('keydown', onKey), 250);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [session, examMode, hasAnswered, index]);
+
+  const helpEnabled = question?.questionType === 'multiple-choice' && !examMode;
+  // Türkçeden sorulunca örnek ve tanım cevabı ele verir; cevaptan sonra gösterilir
+  const canShowHelp = helpEnabled && (question.direction === 'en-to-tr' || hasAnswered);
+
+  const loadExample = async (word: Word, force = false) => {
+    if (!force && isStored(word)) {
+      setExamples((map) => ({ ...map, [word.id]: { text: word.exampleSentence, translation: word.exampleTranslation } }));
+      return;
+    }
+    setExamples((map) => ({ ...map, [word.id]: { ...map[word.id], loading: true, error: undefined } }));
+    try {
+      const data = await postJson(
+        '/api/example',
+        { word: word.english, lang: studyLanguage, level: studyLanguage === 'de' ? germanLevel : undefined },
+        'Örnek cümle getirilemedi.'
+      );
+      setExamples((map) => ({ ...map, [word.id]: { text: data.sentence, translation: data.translation } }));
+      updateWordExample(word.id, {
+        sentence: data.sentence,
+        translation: data.translation,
+        lang: studyLanguage,
+        model: getExampleModelLabel(studyLanguage, germanLevel),
+        updatedAt: new Date(),
+      });
+    } catch (err) {
+      setExamples((map) => ({ ...map, [word.id]: { ...map[word.id], loading: false, error: (err as Error).message } }));
+    }
+  };
+
+  const loadDefinition = async (word: Word) => {
+    if (word.englishDefinition) {
+      setDefinitions((map) => ({ ...map, [word.id]: { text: word.englishDefinition } }));
+      return;
+    }
+    setDefinitions((map) => ({ ...map, [word.id]: { loading: true } }));
+    try {
+      const data = await postJson('/api/definition', { word: word.english, language: studyLanguage }, 'Tanım getirilemedi.');
+      setDefinitions((map) => ({ ...map, [word.id]: { text: data.definition } }));
+    } catch (err) {
+      setDefinitions((map) => ({ ...map, [word.id]: { error: (err as Error).message } }));
+    }
+  };
+
+  useEffect(() => {
+    if (!question || !helpEnabled) return;
+    if (prefs.showExamples && !examples[question.word.id]) loadExample(question.word);
+    if (prefs.showDefinitions && !definitions[question.word.id]) loadDefinition(question.word);
+  }, [question?.id, helpEnabled]);
+
+  // Şıkların anlamı bütün kelimelerden bulunur
+  const meanings = useMemo(() => {
+    const map = new Map<string, string>();
+    allWords.forEach((word) => {
+      map.set(word.turkish.trim().toLowerCase(), word.english);
+      map.set(wordKey(word), word.turkish);
+    });
+    return map;
+  }, [allWords]);
+
+  if (allWords.length === 0) {
+    return (
+      <section className="empty">
+        <h1>Çalışacak kelime yok</h1>
+        <p>Önce bir kelime listesi ekle, sonra buradan soru çözmeye başla.</p>
+        <Link to="/word-lists" className="btn btn-accent">Liste ekle</Link>
+      </section>
+    );
   }
 
-  return null;
+  if (!session) {
+    return (
+      <QuizSetup
+        lists={wordLists}
+        allCount={allWords.length}
+        pool={pool}
+        selectedListId={selectedList?.id ?? null}
+        onSelectList={(id) => {
+          setFocus(null);
+          setSetupError('');
+          selectWordList(id);
+        }}
+        focusTitle={focus?.title}
+        prefs={prefs}
+        onChange={updatePrefs}
+        language={studyLanguage}
+        error={setupError}
+        preparing={preparing}
+        onStart={() => startQuiz()}
+      />
+    );
+  }
+
+  const exit = () => {
+    if (answers.length === 0 || window.confirm('Setten çıkılsın mı? Verdiğin cevaplar kelimelere işlendi, ama set sonucu kaydedilmez.')) {
+      setSession(null);
+    }
+  };
+
+  if (prefs.type === 'matching') {
+    return (
+      <div className="quiz">
+        <div className="quiz-bar">
+          <button type="button" className="icon-btn" onClick={() => setSession(null)} aria-label="Setten çık"><X size={20} /></button>
+          <span className="quiz-count">Eşleştirme</span>
+          <Timer startedAt={session.startedAt} />
+        </div>
+        <Matching
+          words={session.words}
+          onWordResult={recordAnswer}
+          onComplete={(wrongIds) =>
+            finish(
+              session.words.map((word) => ({
+                word,
+                userAnswer: wrongIds.has(word.id) ? 'ilk denemede yanlış' : word.turkish,
+                correctAnswer: word.turkish,
+                isCorrect: !wrongIds.has(word.id),
+              }))
+            )
+          }
+        />
+      </div>
+    );
+  }
+
+  if (!question) return null;
+  const total = session.questions.length;
+  const isLast = index >= total - 1;
+
+  return (
+    <div className="quiz">
+      <div className="quiz-bar">
+        <button type="button" className="icon-btn" onClick={exit} aria-label="Setten çık"><X size={20} /></button>
+        <span className="quiz-count">Soru {index + 1}<span>/{total}</span></span>
+        <Timer startedAt={session.startedAt} />
+        {answers.length > 0 && (
+          <button type="button" className="link" onClick={() => finish(answers)}>Bitir</button>
+        )}
+      </div>
+      <ol className={`quiz-track ${total > 30 ? 'is-dense' : ''}`} aria-hidden="true">
+        {session.questions.map((item, i) => {
+          const answer = answers[i];
+          const state = answer ? (examMode ? 'is-correct' : answer.isCorrect ? 'is-correct' : 'is-wrong') : i === index ? 'is-now' : '';
+          return <li key={item.id} className={state} />;
+        })}
+      </ol>
+
+      {question.questionType === 'flashcard' && (
+        <FlashCard key={question.id} question={question} language={studyLanguage} onAnswer={handleAnswer} />
+      )}
+      {question.questionType === 'write' && (
+        <TypeAnswer key={question.id} question={question} onAnswer={handleAnswer} />
+      )}
+      {question.questionType === 'sentence-builder' && (
+        <SentenceBuilder key={question.id} question={question} onAnswer={handleAnswer} />
+      )}
+      {(question.questionType === 'multiple-choice' || question.questionType === 'synonym') && (
+        <MultipleChoice
+          key={question.id}
+          question={question}
+          onAnswer={handleAnswer}
+          examMode={examMode}
+          optionMeaning={
+            question.questionType === 'multiple-choice' ? (o) => meanings.get(o.trim().toLowerCase()) ?? '' : undefined
+          }
+          example={canShowHelp && prefs.showExamples ? examples[question.word.id] ?? {} : undefined}
+          onRefreshExample={() => loadExample(question.word, true)}
+          definition={canShowHelp && prefs.showDefinitions ? definitions[question.word.id] ?? {} : undefined}
+        />
+      )}
+
+      {hasAnswered && !examMode && (
+        <div className="quiz-next">
+          <button type="button" className="btn btn-primary btn-lg" onClick={() => advance(answers)}>
+            {isLast ? 'Sonucu gör' : 'Sonraki soru'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 };
 
 export default Quiz;

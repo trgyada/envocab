@@ -1,71 +1,47 @@
 import React, { useState } from 'react';
-import { Word } from '../types';
+import type { QuizQuestion, Word } from '../types';
+import type { StudyLanguage } from '../utils/languages';
+import SpeakButton from './SpeakButton';
 
-interface FlashCardProps {
-  word: Word;
-  onAnswer: (isCorrect: boolean) => void;
-  isEnglishToTurkish?: boolean;
+interface Props {
+  question: QuizQuestion;
+  language: StudyLanguage;
+  onAnswer: (isCorrect: boolean, word: Word, userAnswer: string) => void;
 }
 
-const FlashCard: React.FC<FlashCardProps> = ({ word, onAnswer, isEnglishToTurkish = true }) => {
-  const [flipped, setFlipped] = useState(false);
-  const [answered, setAnswered] = useState(false);
-
-  const frontText = isEnglishToTurkish ? word.english : word.turkish;
-  const backText = isEnglishToTurkish ? word.turkish : word.english;
-
-  const handleFlip = () => {
-    if (!answered) {
-      setFlipped(!flipped);
-    }
-  };
-
-  const handleAnswer = (knew: boolean) => {
-    setAnswered(true);
-    setTimeout(() => {
-      onAnswer(knew);
-      setFlipped(false);
-      setAnswered(false);
-    }, 500);
-  };
+const FlashCard: React.FC<Props> = ({ question, language, onAnswer }) => {
+  const [open, setOpen] = useState(false);
+  const { word } = question;
 
   return (
-    <div className="flashcard-container">
-      <div 
-        className={`flashcard ${flipped ? 'flipped' : ''}`} 
-        onClick={handleFlip}
-      >
-        <div className="flashcard-front">
-          <span>{frontText}</span>
-        </div>
-        <div className="flashcard-back">
-          <span>{backText}</span>
-        </div>
+    <section className="question">
+      <div className="headword">
+        <h1>{question.question}</h1>
+        <SpeakButton text={question.question} language={question.direction === 'tr-to-en' ? 'tr' : language} />
       </div>
-
-      {!flipped && (
-        <p style={{ textAlign: 'center', color: 'var(--text-secondary)', marginTop: '20px' }}>
-          Kartı çevirmek için tıklayın
-        </p>
+      {open ? (
+        <>
+          <div className="reveal">
+            <p className="reveal-answer">{question.correctAnswer}</p>
+            {word.synonyms && word.synonyms.length > 0 && <p className="muted">Eş anlamlı: {word.synonyms.join(', ')}</p>}
+            {word.exampleSentence && <p className="example-text">{word.exampleSentence}</p>}
+          </div>
+          <div className="quiz-next is-pair">
+            <button type="button" className="btn btn-lg" onClick={() => onAnswer(false, word, '')}>Bilemedim</button>
+            <button type="button" className="btn btn-primary btn-lg" onClick={() => onAnswer(true, word, question.correctAnswer)}>
+              Bildim
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="muted">Karşılığını aklından söyle, sonra kontrol et.</p>
+          <div className="quiz-next">
+            <button type="button" className="btn btn-primary btn-lg" onClick={() => setOpen(true)} autoFocus>Cevabı göster</button>
+          </div>
+        </>
       )}
-
-      {flipped && !answered && (
-        <div className="flashcard-controls">
-          <button 
-            className="btn btn-danger" 
-            onClick={() => handleAnswer(false)}
-          >
-            ❌ Bilmedim
-          </button>
-          <button 
-            className="btn btn-secondary" 
-            onClick={() => handleAnswer(true)}
-          >
-            ✓ Bildim
-          </button>
-        </div>
-      )}
-    </div>
+    </section>
   );
 };
 

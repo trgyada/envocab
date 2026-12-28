@@ -1,9 +1,18 @@
 import React, { useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
+import { useNavigate } from 'react-router-dom';
+import { X } from 'lucide-react';
 import { useWordListStore } from '../stores/wordListStore';
-import { useUserProgressStore } from '../stores/userProgressStore';
-import { parseExcelFile, isValidExcelFile } from '../services/excelParser';
+import SpeakButton from '../components/SpeakButton';
+import StatusBar, { STATUS_LABELS } from '../components/StatusBar';
+import { attempts, countStatuses, getWordStatus } from '../services/wordStats';
 import { Word } from '../types';
+import {
+  GERMAN_EXAMPLE_LEVEL_OPTIONS,
+  getExampleModelLabel,
+  isStoredExampleCurrent,
+} from '../utils/exampleGeneration';
+import { DEFAULT_STUDY_LANGUAGE, getStudyLanguageConfig } from '../utils/languages';
+import { useGermanExampleLevel } from '../hooks/useGermanExampleLevel';
 
 type ViewMode = 'lists' | 'detail' | 'add-manual';
 
@@ -13,13 +22,22 @@ const WordLists: React.FC = () => {
     addWordList,
     removeWordList,
     selectWordList,
-    selectedListId,
     addWordToList,
     removeWordFromList,
     updateWord,
     updateWordsSynonyms,
-    updateListTitle
+    updateListTitle,
+    activeLanguage
   } = useWordListStore();
+  const navigate = useNavigate();
+  const studyList = (id: string) => {
+    selectWordList(id);
+    navigate('/quiz');
+  };
+  const studyLanguage = activeLanguage || DEFAULT_STUDY_LANGUAGE;
+  const languageConfig = getStudyLanguageConfig(studyLanguage);
+  const [germanExampleLevel, setGermanExampleLevel] = useGermanExampleLevel();
+  const definitionPluralLabel = `${languageConfig.definitionLabel}ları`;
 
   const listsWithoutUnknown = React.useMemo(() => wordLists.filter((l) => l.id !== 'unknown'), [wordLists]);
 
@@ -46,7 +64,6 @@ const WordLists: React.FC = () => {
 
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [listTitle, setListTitle] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>('lists');
   const [viewingListId, setViewingListId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -103,6 +120,8 @@ const WordLists: React.FC = () => {
     const file = event.target.files?.[0];
     if (!file) return;
 
+    // Excel kütüphanesi büyük; yalnızca gerektiğinde indirilir
+    const { parseExcelFile, isValidExcelFile } = await import('../services/excelParser');
     if (!isValidExcelFile(file)) {
       setMessage({ text: 'Lütfen geçerli bir Excel veya CSV dosyası seçin.', type: 'error' });
       return;
@@ -114,13 +133,12 @@ const WordLists: React.FC = () => {
     const result = await parseExcelFile(file);
 
     if (result.success) {
-      const title = listTitle.trim() || file.name.replace(/\.[^/.]+$/, '');
+      const title = file.name.replace(/\.[^/.]+$/, '');
       addWordList(title, result.words);
       setMessage({
-        text: `"${title}" başarıyla yüklendi! ${result.words.length} kelime eklendi.`,
+        text: `"${title}" listesi ${result.words.length} kelimeyle eklendi.`,
         type: 'success'
       });
-      setListTitle('');
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
@@ -179,7 +197,11 @@ const WordLists: React.FC = () => {
       const res = await fetch('/api/example', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ word: english, lang: 'en' })
+        body: JSON.stringify({
+          word: english,
+          lang: studyLanguage,
+          level: studyLanguage === 'de' ? germanExampleLevel : undefined,
+        })
       });
       const data = await res.json();
       return { res, data };
@@ -210,7 +232,7 @@ const WordLists: React.FC = () => {
       const res = await fetch('/api/definition', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ word: english })
+        body: JSON.stringify({ word: english, language: studyLanguage })
       });
       const data = await res.json();
       return { res, data };
@@ -239,7 +261,7 @@ const WordLists: React.FC = () => {
       const res = await fetch('/api/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: english, from: 'en', to: 'tr' })
+        body: JSON.stringify({ text: english, from: studyLanguage, to: 'tr' })
       });
       const data = await res.json();
       return { res, data };
@@ -262,7 +284,7 @@ const WordLists: React.FC = () => {
       const res = await fetch('/api/synonyms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ word: english, count })
+        body: JSON.stringify({ word: english, count, language: studyLanguage })
       });
       const data = await res.json();
       return { res, data };
@@ -332,7 +354,7 @@ const WordLists: React.FC = () => {
     const en = english.trim();
     const tr = turkish.trim();
     if (!en || !tr) {
-      setMessage({ text: 'İngilizce ve Türkçe alanlarını doldurun.', type: 'error' });
+      setMessage({ text: `${languageConfig.sourceLabel} ve Türkçe alanlarını doldurun.`, type: 'error' });
       return;
     }
     const isDuplicate = viewingList.words.some((w) => w.english.toLowerCase() === en.toLowerCase());
@@ -349,7 +371,7 @@ const WordLists: React.FC = () => {
     if (!viewingListId) return;
     const english = word.english.trim();
     if (!english) {
-      setMessage({ text: 'Çevirmek için İngilizce kelime gerekli.', type: 'error' });
+      setMessage({ text: `Çevirmek için ${languageConfig.sourceLabel} kelime gerekli.`, type: 'error' });
       return;
     }
     if (translatingWordId === word.id) return;
@@ -444,10 +466,11 @@ const WordLists: React.FC = () => {
     setEditEnglishDefinition('');
   };
 
-  const handleExportWords = (title: string, words: Word[]) => {
+  const handleExportWords = async (title: string, words: Word[]) => {
+    const XLSX = await import('xlsx');
     const safeTitle = title.trim().replace(/[<>:"/\\|?*]+/g, '') || 'liste';
     const data = [
-      ['English', 'Türkçe', 'Örnek Cümle', 'Örnek Çeviri', 'İngilizce Tanım', 'Eş Anlamlılar'],
+      [languageConfig.sourceLabel, 'Türkçe', 'Örnek Cümle', 'Örnek Çeviri', languageConfig.definitionLabel, 'Eş Anlamlılar'],
       ...words.map((w) => [
         w.english,
         w.turkish,
@@ -605,8 +628,8 @@ const WordLists: React.FC = () => {
         turkish: word.turkish,
         exampleSentence: result.sentence,
         exampleTranslation: result.translation,
-        exampleLang: 'en',
-        exampleModel: 'gemma-3-27b-it',
+        exampleLang: studyLanguage,
+        exampleModel: getExampleModelLabel(studyLanguage, germanExampleLevel),
         exampleUpdatedAt: new Date()
       });
     } catch (err: any) {
@@ -639,7 +662,15 @@ const WordLists: React.FC = () => {
     if (!viewingListId || !viewingList) return;
     if (isGeneratingExamples) return;
 
-    const targets = viewingList.words.filter((w) => !(w.exampleSentence || '').trim());
+    const targets = viewingList.words.filter(
+      (w) => !isStoredExampleCurrent(
+        w.exampleSentence,
+        w.exampleLang,
+        w.exampleModel,
+        studyLanguage,
+        germanExampleLevel
+      )
+    );
     if (targets.length === 0) {
       setMessage({ text: 'Bu listedeki tüm örnek cümleler mevcut.', type: 'success' });
       return;
@@ -659,8 +690,8 @@ const WordLists: React.FC = () => {
           turkish: word.turkish,
           exampleSentence: result.sentence,
           exampleTranslation: result.translation,
-          exampleLang: 'en',
-          exampleModel: 'gemma-3-27b-it',
+          exampleLang: studyLanguage,
+          exampleModel: getExampleModelLabel(studyLanguage, germanExampleLevel),
           exampleUpdatedAt: new Date()
         });
       } catch (err: any) {
@@ -677,7 +708,10 @@ const WordLists: React.FC = () => {
 
     setExampleProgress(null);
     setIsGeneratingExamples(false);
-    setMessage({ text: 'Örnek cümleler güncellendi.', type: 'success' });
+    setMessage({
+      text: `Örnek cümleler${studyLanguage === 'de' ? ` (${germanExampleLevel.toUpperCase()})` : ''} güncellendi.`,
+      type: 'success',
+    });
   };
 
   const handleGenerateDefinitions = async () => {
@@ -686,7 +720,7 @@ const WordLists: React.FC = () => {
 
     const targets = viewingList.words.filter((w) => !(w.englishDefinition || '').trim());
     if (targets.length === 0) {
-      setMessage({ text: 'Bu listedeki tüm İngilizce tanımlar mevcut.', type: 'success' });
+      setMessage({ text: `Bu listedeki tüm ${definitionPluralLabel} mevcut.`, type: 'success' });
       return;
     }
 
@@ -718,669 +752,424 @@ const WordLists: React.FC = () => {
 
     setDefinitionProgress(null);
     setIsGeneratingDefinitions(false);
-    setMessage({ text: 'İngilizce tanımlar güncellendi.', type: 'success' });
+    setMessage({ text: `${definitionPluralLabel} güncellendi.`, type: 'success' });
   };
 
+  const messageBox = message && (
+    <p className={`note ${message.type === 'error' ? 'is-error' : 'is-success'}`} role="status">{message.text}</p>
+  );
+
   if (viewMode === 'add-manual') {
+    const filled = manualWords.filter((w) => w.english.trim() && w.turkish.trim()).length;
     return (
-      <div className="wordlists-container">
-        <button className="btn btn-outline" onClick={() => setViewMode('lists')} style={{ marginBottom: '16px' }}>
-          Geri
-        </button>
-
-        <h1 style={{ marginBottom: '24px' }}>Manuel Liste Oluştur</h1>
-
-        <div className="manual-add-section">
-          <input
-            type="text"
-            value={manualListName}
-            onChange={(e) => setManualListName(e.target.value)}
-            placeholder="Liste adı *"
-            className="input-field"
-            style={{ marginBottom: '16px', fontSize: '1.05rem', padding: '14px' }}
-            disabled={manualTargetListId !== 'new'}
-          />
-
-          <div style={{ display: 'flex', gap: '10px', marginBottom: '12px', flexWrap: 'wrap' }}>
-            <select
-              className="input-field"
-              value={manualTargetListId}
-              onChange={(e) => setManualTargetListId(e.target.value as 'new' | string)}
-              style={{ flex: 1, minWidth: '220px' }}
-            >
-              <option value="new">Yeni liste oluştur</option>
+      <div className="narrow">
+        <button type="button" className="link back" onClick={() => setViewMode('lists')}>← Listeler</button>
+        <h1>Elle kelime ekle</h1>
+        <div className="form-grid">
+          <label className="field">
+            <span>Nereye eklensin?</span>
+            <select value={manualTargetListId} onChange={(e) => setManualTargetListId(e.target.value)}>
+              <option value="new">Yeni liste</option>
               {listsWithoutUnknown.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.title} ({l.words.length} kelime)
-                </option>
+                <option key={l.id} value={l.id}>{l.title} ({l.words.length})</option>
               ))}
             </select>
-            <span style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', alignSelf: 'center' }}>
-              Mevcut liste seçersen ad alanı pasif olur.
-            </span>
-          </div>
-
-          <div className="word-cards-list">
-            {manualWords.map((word, index) => (
-              <div key={index} className="word-card">
-                <div className="word-card-body">
-                  <input
-                    type="text"
-                    value={word.english}
-                    onChange={(e) => updateManualWord(index, 'english', e.target.value)}
-                    placeholder="İngilizce"
-                    className="word-card-edit-input"
-                    style={{ flex: 1 }}
-                  />
-                  <div className="word-card-separator" />
-                  <input
-                    type="text"
-                    value={word.turkish}
-                    onChange={(e) => updateManualWord(index, 'turkish', e.target.value)}
-                    placeholder="Türkçe"
-                    className="word-card-edit-input"
-                    style={{ flex: 1 }}
-                  />
-                </div>
-                <div className="word-card-icons">
-                  <button
-                    className="word-card-icon-btn delete"
-                    onClick={() => removeManualWordRow(index)}
-                    disabled={manualWords.length === 1}
-                    title="Sil"
-                  >
-                    Sil
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <button className="btn btn-outline" onClick={addManualWordRow} style={{ marginTop: '14px', width: '100%' }}>
-            + Yeni Satır Ekle
-          </button>
-
-          <button
-            className="btn btn-primary btn-lg"
-            onClick={handleCreateManualList}
-            style={{ marginTop: '16px', width: '100%' }}
-          >
-            {manualTargetListId === 'new' ? 'Listeyi Oluştur' : 'Listeye Ekle'} (
-            {manualWords.filter((w) => w.english && w.turkish).length} kelime)
+          </label>
+          {manualTargetListId === 'new' && (
+            <label className="field">
+              <span>Listenin adı</span>
+              <input value={manualListName} onChange={(e) => setManualListName(e.target.value)} />
+            </label>
+          )}
+        </div>
+        <div className="manual-rows">
+          {manualWords.map((word, index) => (
+            <div key={index} className="manual-row">
+              <input
+                value={word.english}
+                onChange={(e) => updateManualWord(index, 'english', e.target.value)}
+                placeholder={languageConfig.sourceLabel}
+                aria-label={`${index + 1}. kelime, ${languageConfig.sourceLabel}`}
+              />
+              <input
+                value={word.turkish}
+                onChange={(e) => updateManualWord(index, 'turkish', e.target.value)}
+                placeholder="Türkçe"
+                aria-label={`${index + 1}. kelime, Türkçe`}
+              />
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => removeManualWordRow(index)}
+                disabled={manualWords.length === 1}
+                aria-label="Satırı sil"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+        </div>
+        <button type="button" className="link" onClick={addManualWordRow}>Satır ekle</button>
+        {messageBox}
+        <div className="actions">
+          <button type="button" className="btn btn-accent" onClick={handleCreateManualList}>
+            {filled > 0 ? `${filled} kelimeyi kaydet` : 'Kaydet'}
           </button>
         </div>
-
-        {message && (
-          <div className={`message message-${message.type}`} style={{ marginTop: '16px' }}>
-            {message.text}
-          </div>
-        )}
       </div>
     );
   }
 
   if (viewMode === 'detail' && viewingList) {
+    const progress = [
+      synonymProgress && `Eş anlamlılar üretiliyor: ${synonymProgress.current}/${synonymProgress.total}`,
+      translateProgress && `Türkçeler yenileniyor: ${translateProgress.current}/${translateProgress.total}`,
+      exampleProgress && `Örnek cümleler üretiliyor: ${exampleProgress.current}/${exampleProgress.total}`,
+      definitionProgress && `Tanımlar üretiliyor: ${definitionProgress.current}/${definitionProgress.total}`,
+    ].filter(Boolean);
+    const errors = [synonymError, exampleError, definitionError].filter(Boolean);
     return (
-      <div className="wordlists-container">
+      <>
         <button
-          className="btn btn-outline"
+          type="button"
+          className="link back"
           onClick={() => {
             setViewMode('lists');
             setViewingListId(null);
             setSearchQuery('');
+            setMessage(null);
           }}
-          style={{ marginBottom: '16px' }}
         >
-          Geri
+          ← Listeler
         </button>
-
-        <div className="word-list-header">
-          <div className="word-list-title-section">
-            <div className="word-list-title-block">
-              {editingTitle ? (
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                  <input
-                    type="text"
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    className="input-field"
-                    style={{ fontSize: '1.25rem', fontWeight: 'bold', padding: '8px 12px' }}
-                    autoFocus
-                  />
-                  <button
-                    className="btn btn-primary btn-sm"
-                    onClick={() => {
-                      if (newTitle.trim()) {
-                        updateListTitle(viewingListId!, newTitle.trim());
-                        setEditingTitle(false);
-                        setMessage({ text: 'Başlık güncellendi!', type: 'success' });
-                      }
-                    }}
-                  >
-                    Kaydet
-                  </button>
-                  <button className="btn btn-outline btn-sm" onClick={() => setEditingTitle(false)}>
-                    İptal
-                  </button>
-                </div>
-              ) : (
-                <h1
-                  className="word-list-title"
-                  onClick={() => {
-                    setNewTitle(viewingList.title);
-                    setEditingTitle(true);
-                  }}
-                  title="Başlığı düzenlemek için tıkla"
-                >
-                  <span className="word-list-icon">📖</span>
-                  {viewingList.title}
-                </h1>
-              )}
-              <p className="word-list-meta">
-                {viewingList.words.length} kelime • Oluşturulma:{' '}
-                {new Date(viewingList.createdAt).toLocaleDateString('tr-TR')}
-              </p>
-            </div>
-
-            <div className="word-list-toolbar">
-              <div className="word-list-actions">
-                <button className="word-list-action-btn" onClick={() => handleExportList(viewingList)}>
-                  İndir
-                </button>
-                <button className="word-list-action-btn" onClick={() => handleShareList(viewingList)}>
-                  Kopyala
-                </button>
-              </div>
-              <details className="word-list-bulk">
-                <summary>Toplu işlemler</summary>
-                <div className="word-list-actions bulk-actions">
-                  <button
-                    className="word-list-action-btn"
-                    onClick={handleTranslateAll}
-                    disabled={isTranslatingAll}
-                  >
-                    {isTranslatingAll ? 'Çeviriliyor...' : 'Tüm Türkçeleri düzelt'}
-                  </button>
-                  <button
-                    className="word-list-action-btn"
-                    onClick={handleGenerateSynonyms}
-                    disabled={isGeneratingSynonyms}
-                  >
-                    {isGeneratingSynonyms ? 'Üretiliyor...' : 'Eş anlamlıları üret'}
-                  </button>
-                  <button
-                    className="word-list-action-btn"
-                    onClick={handleGenerateExamples}
-                    disabled={isGeneratingExamples}
-                  >
-                    {isGeneratingExamples ? 'Üretiliyor...' : 'Örnek cümleleri üret'}
-                  </button>
-                  <button
-                    className="word-list-action-btn"
-                    onClick={handleGenerateDefinitions}
-                    disabled={isGeneratingDefinitions}
-                  >
-                    {isGeneratingDefinitions ? 'Üretiliyor...' : 'İngilizce tanımları üret'}
-                  </button>
-                </div>
-              </details>
-            </div>
-          </div>
-
-          <div className="word-list-status">
-            {synonymProgress && (
-              <div className="synonym-progress">
-                Eş anlamlılar üretiliyor: {synonymProgress.current}/{synonymProgress.total}
-              </div>
-            )}
-            {translateProgress && (
-              <div className="translate-progress">
-                Türkçe çeviriler güncelleniyor: {translateProgress.current}/{translateProgress.total}
-              </div>
-            )}
-            {exampleProgress && (
-              <div className="example-progress">
-                Örnek cümleler üretiliyor: {exampleProgress.current}/{exampleProgress.total}
-              </div>
-            )}
-            {definitionProgress && (
-              <div className="definition-progress">
-                İngilizce tanımlar üretiliyor: {definitionProgress.current}/{definitionProgress.total}
-              </div>
-            )}
-            {synonymError && <div className="synonym-error">{synonymError}</div>}
-            {exampleError && <div className="example-error">{exampleError}</div>}
-            {definitionError && <div className="definition-error">{definitionError}</div>}
+        <div className="page-head">
+          {editingTitle ? (
+            <form
+              className="title-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newTitle.trim()) return;
+                updateListTitle(viewingList.id, newTitle.trim());
+                setEditingTitle(false);
+              }}
+            >
+              <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} aria-label="Liste adı" autoFocus />
+              <button className="btn btn-primary">Kaydet</button>
+              <button type="button" className="btn" onClick={() => setEditingTitle(false)}>Vazgeç</button>
+            </form>
+          ) : (
+            <h1>{viewingList.title}</h1>
+          )}
+          <div className="actions">
+            <button type="button" className="btn btn-accent" onClick={() => studyList(viewingList.id)}>Bu listeyi çalış</button>
+            <button type="button" className="btn" onClick={() => handleExportList(viewingList)}>Excel indir</button>
           </div>
         </div>
+        <StatusBar counts={countStatuses(viewingList.words)} legend />
 
-        <div className="word-list-search">
-          <span className="search-icon">🔍</span>
+        <details className="tools">
+          <summary>Liste araçları</summary>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setNewTitle(viewingList.title);
+                setEditingTitle(true);
+              }}
+            >
+              Adını değiştir
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => handleShareList(viewingList)}>Panoya kopyala</button>
+            <button type="button" className="btn btn-sm" onClick={handleGenerateSynonyms} disabled={isGeneratingSynonyms}>
+              Eksik eş anlamlıları üret
+            </button>
+            <button type="button" className="btn btn-sm" onClick={handleGenerateExamples} disabled={isGeneratingExamples}>
+              Eksik örnek cümleleri üret
+            </button>
+            <button type="button" className="btn btn-sm" onClick={handleGenerateDefinitions} disabled={isGeneratingDefinitions}>
+              Eksik tanımları üret
+            </button>
+            <button type="button" className="btn btn-sm" onClick={handleTranslateAll} disabled={isTranslatingAll}>
+              Türkçeleri yeniden çevir
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm is-danger"
+              onClick={() => handleRemoveList(viewingList.id, viewingList.title)}
+            >
+              Listeyi sil
+            </button>
+          </div>
+          {studyLanguage === 'de' && (
+            <label className="field">
+              <span>Örnek cümle seviyesi</span>
+              <select value={germanExampleLevel} onChange={(e) => setGermanExampleLevel(e.target.value as 'a1-a2' | 'a2-b1')}>
+                {GERMAN_EXAMPLE_LEVEL_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+              </select>
+            </label>
+          )}
+        </details>
+
+        {progress.map((text) => <p key={String(text)} className="note" role="status">{text}</p>)}
+        {errors.map((text) => <p key={String(text)} className="note is-error" role="alert">{text}</p>)}
+        {messageBox}
+
+        <form
+          className="add-word"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleAddWordToList();
+          }}
+        >
           <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Kelime ara..."
-            className="word-list-search-input"
-          />
-        </div>
-
-        {message && (
-          <div className={`message message-${message.type}`} style={{ marginBottom: '16px' }}>
-            {message.text}
-          </div>
-        )}
-
-        <div className="word-table-header">
-          <span className="word-table-col">English</span>
-          <span className="word-table-col">Türkçe</span>
-          <span className="word-table-col">Eş Anlamlılar</span>
-          <span className="word-table-col-actions"></span>
-        </div>
-
-        <div className="word-table-add-row">
-          <input
-            type="text"
             value={manualWords[0]?.english || ''}
             onChange={(e) => updateManualWord(0, 'english', e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleAddWordToList();
-            }}
-            placeholder="Yeni kelime..."
-            className="word-table-input"
+            placeholder="Yeni kelime"
+            aria-label="Yeni kelime"
           />
           <input
-            type="text"
             value={manualWords[0]?.turkish || ''}
             onChange={(e) => updateManualWord(0, 'turkish', e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleAddWordToList();
-            }}
-            placeholder="Çevirisi..."
-            className="word-table-input"
+            placeholder="Türkçesi"
+            aria-label="Yeni kelimenin Türkçesi"
           />
-          <div className="word-table-placeholder">Eş anlamlılar (opsiyonel)</div>
-          <button className="word-table-add-btn" onClick={handleAddWordToList} title="Ekle">
-            Ekle
-          </button>
+          <button className="btn">Ekle</button>
+        </form>
+
+        <div className="section-head">
+          <h2>{filteredWords.length} kelime</h2>
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Listede ara"
+            aria-label="Listede ara"
+          />
         </div>
 
-        <div className="word-table-body">
-          {filteredWords.length === 0 ? (
-            <div className="word-table-empty">{searchQuery ? 'Arama sonucu bulunamadı.' : 'Henüz kelime yok.'}</div>
-          ) : (
-            filteredWords.map((word) => (
-              <div key={word.id} className="word-table-row">
-                {editingWordId === word.id ? (
-                  <>
-                    <input
-                      type="text"
-                      value={editEnglish}
-                      onChange={(e) => setEditEnglish(e.target.value)}
-                      className="word-table-input editing"
-                      autoFocus
-                    />
-                    <input
-                      type="text"
-                      value={editTurkish}
-                      onChange={(e) => setEditTurkish(e.target.value)}
-                      className="word-table-input editing"
-                    />
-                    <input
-                      type="text"
-                      value={editSynonyms}
-                      onChange={(e) => setEditSynonyms(e.target.value)}
-                      className="word-table-input editing"
-                      placeholder="Eş anlamlılar (virgülle)"
-                    />
-                    <div className="word-table-actions">
-                      <button onClick={saveEditWord} className="word-table-icon-btn save" title="Kaydet">
-                        Kaydet
-                      </button>
-                      <button onClick={cancelEdit} className="word-table-icon-btn cancel" title="İptal">
-                        İptal
-                      </button>
+        {filteredWords.length === 0 ? (
+          <p className="muted">{searchQuery ? `"${searchQuery}" bu listede yok.` : 'Bu listede henüz kelime yok.'}</p>
+        ) : (
+          <ul className="entries">
+            {filteredWords.map((word) =>
+              editingWordId === word.id ? (
+                <li key={word.id} className="entry-edit">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      saveEditWord();
+                    }}
+                  >
+                    <label className="field"><span>{languageConfig.sourceLabel}</span>
+                      <input value={editEnglish} onChange={(e) => setEditEnglish(e.target.value)} required autoFocus />
+                    </label>
+                    <label className="field"><span>Türkçe</span>
+                      <input value={editTurkish} onChange={(e) => setEditTurkish(e.target.value)} required />
+                    </label>
+                    <label className="field is-wide"><span>Eş anlamlılar, virgülle ayır</span>
+                      <input value={editSynonyms} onChange={(e) => setEditSynonyms(e.target.value)} />
+                    </label>
+                    <label className="field"><span>Örnek cümle</span>
+                      <textarea rows={2} value={editExampleSentence} onChange={(e) => setEditExampleSentence(e.target.value)} />
+                    </label>
+                    <label className="field"><span>Örnek cümlenin çevirisi</span>
+                      <textarea rows={2} value={editExampleTranslation} onChange={(e) => setEditExampleTranslation(e.target.value)} />
+                    </label>
+                    <label className="field is-wide"><span>{languageConfig.definitionLabel}</span>
+                      <textarea rows={2} value={editEnglishDefinition} onChange={(e) => setEditEnglishDefinition(e.target.value)} />
+                    </label>
+                    <div className="actions is-wide">
+                      <button className="btn btn-primary">Kaydet</button>
+                      <button type="button" className="btn" onClick={cancelEdit}>Vazgeç</button>
                     </div>
-                    <div className="word-table-details is-edit">
-                      <div className="word-table-details-grid">
-                        <div className="word-table-detail">
-                          <label>Örnek cümle</label>
-                          <textarea
-                            className="word-table-textarea"
-                            rows={3}
-                            value={editExampleSentence}
-                            onChange={(e) => setEditExampleSentence(e.target.value)}
-                          />
-                        </div>
-                        <div className="word-table-detail">
-                          <label>Örnek çeviri</label>
-                          <textarea
-                            className="word-table-textarea"
-                            rows={3}
-                            value={editExampleTranslation}
-                            onChange={(e) => setEditExampleTranslation(e.target.value)}
-                          />
-                        </div>
-                        <div className="word-table-detail">
-                          <label>İngilizce tanım</label>
-                          <textarea
-                            className="word-table-textarea"
-                            rows={3}
-                            value={editEnglishDefinition}
-                            onChange={(e) => setEditEnglishDefinition(e.target.value)}
-                          />
-                        </div>
+                  </form>
+                </li>
+              ) : (
+                <li key={word.id}>
+                  <details className="entry">
+                    <summary>
+                      <span className={`status-dot is-${getWordStatus(word)}`} title={STATUS_LABELS[getWordStatus(word)]} />
+                      <strong>{word.english}</strong>
+                      <span className="entry-turkish">{word.turkish}</span>
+                      <span className="entry-synonyms">{word.synonyms?.join(', ')}</span>
+                    </summary>
+                    <div className="entry-body">
+                      {word.synonyms && word.synonyms.length > 0 && (
+                        <p className="entry-synonyms-full">Eş anlamlı: {word.synonyms.join(', ')}</p>
+                      )}
+                      {word.englishDefinition && <p>{word.englishDefinition}</p>}
+                      {word.exampleSentence && (
+                        <p className="example-text">
+                          {word.exampleSentence}
+                          {word.exampleTranslation && <span className="muted">{word.exampleTranslation}</span>}
+                        </p>
+                      )}
+                      <p className="muted">
+                        {attempts(word) > 0
+                          ? `${word.correctCount} doğru, ${word.incorrectCount} yanlış`
+                          : 'Henüz sorulmadı'}
+                      </p>
+                      <div className="actions">
+                        <SpeakButton text={word.english} language={studyLanguage} />
+                        <button type="button" className="link" onClick={() => startEditWord(word)}>Düzenle</button>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => handleTranslateWord(word)}
+                          disabled={translatingWordId === word.id}
+                        >
+                          {translatingWordId === word.id ? 'Çevriliyor…' : 'Türkçesini yenile'}
+                        </button>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => handleGenerateExampleForWord(word)}
+                          disabled={generatingExampleId === word.id || isGeneratingExamples}
+                        >
+                          {generatingExampleId === word.id ? 'Üretiliyor…' : 'Örnek cümle üret'}
+                        </button>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => handleGenerateDefinitionForWord(word)}
+                          disabled={generatingDefinitionId === word.id || isGeneratingDefinitions}
+                        >
+                          {generatingDefinitionId === word.id ? 'Üretiliyor…' : 'Tanım üret'}
+                        </button>
+                        <button
+                          type="button"
+                          className="link is-danger"
+                          onClick={() => {
+                            if (window.confirm(`"${word.english}" bu listeden silinsin mi?`)) {
+                              removeWordFromList(viewingList.id, word.id);
+                            }
+                          }}
+                        >
+                          Sil
+                        </button>
                       </div>
                     </div>
-                  </>
-                ) : (
-                  <>
-                    <span className="word-table-english">{word.english}</span>
-                    <span className="word-table-turkish">{word.turkish}</span>
-                    <span className="word-table-synonyms">
-                      {word.synonyms && word.synonyms.length > 0 ? word.synonyms.join(', ') : '—'}
-                    </span>
-                    <div className="word-table-actions">
-                      <button
-                        className="word-table-icon-btn sound"
-                        onClick={() => {
-                          const utterance = new SpeechSynthesisUtterance(word.english);
-                          utterance.lang = 'en-US';
-                          speechSynthesis.speak(utterance);
-                        }}
-                        title="Sesli oku"
-                      >
-                        🔊
-                      </button>
-                      <button
-                        className="word-table-icon-btn translate"
-                        onClick={() => handleTranslateWord(word)}
-                        disabled={translatingWordId === word.id}
-                        title="Türkçe çeviri üret"
-                      >
-                        {translatingWordId === word.id ? 'Çeviriliyor...' : 'Çevir'}
-                      </button>
-                      <button
-                        className="word-table-icon-btn example"
-                        onClick={() => handleGenerateExampleForWord(word)}
-                        disabled={generatingExampleId === word.id || isGeneratingExamples}
-                        title="Örnek cümle üret"
-                      >
-                        {generatingExampleId === word.id ? 'Örnek...' : 'Örnek'}
-                      </button>
-                      <button
-                        className="word-table-icon-btn definition"
-                        onClick={() => handleGenerateDefinitionForWord(word)}
-                        disabled={generatingDefinitionId === word.id || isGeneratingDefinitions}
-                        title="İngilizce tanım üret"
-                      >
-                        {generatingDefinitionId === word.id ? 'Tanım...' : 'Tanım'}
-                      </button>
-                      <button className="word-table-icon-btn edit" onClick={() => startEditWord(word)} title="Düzenle">
-                        Düzenle
-                      </button>
-                      <button
-                        className="word-table-icon-btn delete"
-                        onClick={() => {
-                          if (window.confirm('Bu kelimeyi silmek istediğine emin misin?')) {
-                            removeWordFromList(viewingListId!, word.id);
-                          }
-                        }}
-                        title="Sil"
-                      >
-                        Sil
-                      </button>
-                    </div>
-                    {(word.exampleSentence || word.exampleTranslation || word.englishDefinition) && (
-                      <details className="word-table-details">
-                        <summary>Örnek cümle ve tanım</summary>
-                        <div className="word-table-details-grid">
-                          {word.exampleSentence && (
-                            <div className="word-table-detail">
-                              <label>Örnek cümle</label>
-                              <div className="word-table-detail-text">{word.exampleSentence}</div>
-                              {word.exampleTranslation && (
-                                <div className="word-table-detail-sub">Çeviri: {word.exampleTranslation}</div>
-                              )}
-                            </div>
-                          )}
-                          {word.englishDefinition && (
-                            <div className="word-table-detail">
-                              <label>İngilizce tanım</label>
-                              <div className="word-table-detail-text">{word.englishDefinition}</div>
-                            </div>
-                          )}
-                        </div>
-                      </details>
-                    )}
-                  </>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+                  </details>
+                </li>
+              )
+            )}
+          </ul>
+        )}
+      </>
     );
   }
 
   return (
-    <div className="wordlists-container">
-      <h1 style={{ marginBottom: '24px' }}>Kelime Listeleri</h1>
-
-      {/* Dosya Yükleme ve Manuel Ekleme */}
-      <div className="upload-section">
-        <div className="upload-grid">
-          <div className="upload-option">
-            <span className="upload-icon">📂</span>
-            <h3>Dosyadan Yükle</h3>
-            <div className="file-input-wrapper">
-              <input
-                type="text"
-                value={listTitle}
-                onChange={(e) => setListTitle(e.target.value)}
-                placeholder="Liste adı (opsiyonel)"
-                className="input-field"
-                style={{ marginBottom: '10px' }}
-              />
-              <input
-                ref={fileInputRef}
-                type="file"
-                id="file-upload"
-                accept=".xlsx,.xls,.csv"
-                onChange={handleFileChange}
-                disabled={isLoading}
-                style={{ display: 'none' }}
-              />
-              <label htmlFor="file-upload" className="file-label" style={{ cursor: 'pointer' }}>
-                Excel / CSV Seç
-              </label>
-            </div>
-          </div>
-
-          <div className="upload-option">
-            <span className="upload-icon">✏️</span>
-            <h3>Manuel Oluştur</h3>
-            <button className="btn btn-secondary" onClick={() => setViewMode('add-manual')}>
-              Elle Kelime Ekle
-            </button>
-          </div>
-        </div>
-
-        <p className="upload-hint">
-          Excel/CSV: 1. sütun İngilizce, 2. sütun Türkçe | Ayraç: virgül veya noktalı virgül
-        </p>
-
-        {isLoading && <div className="spinner" />}
-        {message && <div className={`message message-${message.type}`}>{message.text}</div>}
-      </div>
-
-      {/* Tekrar Tarama */}
-      <div className="tools-section">
-        <h3 className="section-title">🔍 Tekrar Tarama</h3>
-        <div className="tools-actions">
-          <button className="btn btn-secondary" onClick={scanDuplicates} disabled={isScanning}>
-            {isScanning ? 'Taranıyor...' : 'Tekrarları Tara'}
-          </button>
-          <button
-            className="btn btn-outline"
-            onClick={cleanDuplicatesKeepLargest}
-            disabled={duplicateReport.length === 0}
-          >
-            Tekrarları Temizle (En Büyük Listeyi Koru)
-          </button>
-        </div>
-
-        {duplicateReport.length > 0 && (
-          <div className="duplicate-panel">
-            <h4>Tekrar Eden Kelimeler ({duplicateReport.length})</h4>
-            <div className="duplicate-list">
-              {duplicateReport.map((dup) => (
-                <div key={dup.word} className="duplicate-item">
-                  <div className="duplicate-word">{dup.word}</div>
-                  <div className="duplicate-occ">
-                    {dup.occurrences.map((occ, idx) => (
-                      <span key={occ.wordId} className="duplicate-chip">
-                        {occ.listTitle}
-                        {idx < dup.occurrences.length - 1 ? "," : ""}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Listeleri Birleştir */}
-      <div className="tools-section">
-        <h3 className="section-title">🔗 Listeleri Birleştir</h3>
-        <p className="section-desc">
-          Az kelimeli listeleri tek bir listede topla. Aynı İngilizce kelime tekrar eklenmez.
-        </p>
-        <div className="merge-header">
+    <>
+      <div className="page-head">
+        <h1>Listeler</h1>
+        <div className="actions">
           <input
-            type="text"
-            value={mergeName}
-            onChange={(e) => setMergeName(e.target.value)}
-            className="input-field"
-            placeholder="Birleşik liste adı"
+            ref={fileInputRef}
+            type="file"
+            id="file-upload"
+            className="sr-only"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleFileChange}
+            disabled={isLoading}
           />
-          <button
-            className="btn btn-primary"
-            onClick={handleMergeLists}
-            disabled={mergeSelection.length < 2}
-          >
-            {mergeSelection.length < 2 ? 'En az 2 liste seç' : `Birleştir (${mergeSelection.length})`}
-          </button>
-        </div>
-        <div className="merge-list">
-          {listsWithoutUnknown.map((list) => (
-            <label key={`merge-${list.id}`} className="merge-item">
-              <input
-                type="checkbox"
-                checked={mergeSelection.includes(list.id)}
-                onChange={() => toggleMergeSelection(list.id)}
-              />
-              <span>{list.title} ({list.words.length} kelime)</span>
-            </label>
-          ))}
+          <label htmlFor="file-upload" className="btn btn-accent">{isLoading ? 'Yükleniyor…' : 'Dosya yükle'}</label>
+          <button type="button" className="btn" onClick={() => setViewMode('add-manual')}>Elle ekle</button>
         </div>
       </div>
+      <p className="muted">
+        Excel veya CSV yükleyebilirsin. Dosyanın ilk sütunu {languageConfig.sourceLabel}, ikinci sütunu Türkçe olmalı. Liste, dosyanın adını alır.
+      </p>
+      {messageBox}
 
-      <h2 style={{ marginBottom: "16px", marginTop: "26px" }}>Mevcut Listeler ({listsWithoutUnknown.length})</h2>
-
-      {combinedUnknown.length > 0 && (
-        <div className="wordlist-grid" style={{ marginBottom: '16px' }}>
-          <div className="wordlist-card">
-            <h3>Zor / Bilinmeyenler</h3>
-            <p>{combinedUnknown.length} kelime</p>
-            <div className="word-preview" style={{ maxHeight: '180px', overflowY: 'auto' }}>
-              {combinedUnknown.slice(0, 12).map((w) => (
-                <div key={w.id} className="word-preview-item">
-                  <div className="word-preview-term">{w.english}</div>
-                  <div className="word-preview-translation">{w.turkish}</div>
-                </div>
-              ))}
-              {combinedUnknown.length > 12 && (
-                <div className="word-preview-more">+ {combinedUnknown.length - 12} kelime daha</div>
-              )}
-            </div>
-            <div className="wordlist-actions" style={{ marginTop: '12px' }}>
-              <button
-                className="btn btn-outline"
-                onClick={() => handleExportWords('Zor-Bilinmeyenler', combinedUnknown)}
-              >
-                Excel indir
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {listsWithoutUnknown.length === 0 ? (
-        <div className="empty-state">
-          <div className="empty-state-icon">📚</div>
-          <p>Henüz kelime listesi yok.</p>
-          <p style={{ fontSize: '0.9rem' }}>Dosya yükleyerek veya manuel ekleyerek başlayabilirsin.</p>
-        </div>
+      {wordLists.length === 0 ? (
+        <p className="empty">Henüz listen yok. Dosya yükleyerek veya elle ekleyerek başlayabilirsin.</p>
       ) : (
-        <div className="wordlist-grid">
-          {listsWithoutUnknown.map((list) => (
-            <div key={list.id} className={`wordlist-card ${selectedListId === list.id ? 'selected' : ''}`}>
-              <div
-                style={{ cursor: 'pointer' }}
-                onClick={() => {
-                  setViewingListId(list.id);
-                  setViewMode('detail');
-                }}
-              >
-                <h3>{list.title}</h3>
-                <p>{list.words.length} kelime</p>
-                <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                  {new Date(list.createdAt).toLocaleDateString('tr-TR')}
-                </p>
-                <div className="list-stats">
-                  <span className="stat-item">✅ {list.words.filter((w) => w.correctCount > 0).length}</span>
-                  <span className="stat-item warning">⚠️ {list.words.filter((w) => w.incorrectCount > 0).length}</span>
-                </div>
-              </div>
-
-              <div className="wordlist-actions">
+        <ul className="rows">
+          {wordLists.map((list) => {
+            const counts = countStatuses(list.words);
+            return (
+              <li key={list.id} className="list-row">
                 <button
-                  className={`btn ${selectedListId === list.id ? 'btn-secondary' : 'btn-primary'}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    selectWordList(selectedListId === list.id ? null : list.id);
-                  }}
-                >
-                  {selectedListId === list.id ? 'Seçili' : 'Quiz için Seç'}
-                </button>
-                <button
-                  className="btn btn-outline"
-                  onClick={(e) => {
-                    e.stopPropagation();
+                  type="button"
+                  className="list-row-name"
+                  onClick={() => {
+                    setMessage(null);
                     setViewingListId(list.id);
                     setViewMode('detail');
                   }}
                 >
-                  Görüntüle
+                  <strong>{list.title}</strong>
+                  <span>{list.words.length} kelime{counts.unseen > 0 ? `, ${counts.unseen} yeni` : ''}</span>
                 </button>
+                <StatusBar counts={counts} />
+                <button type="button" className="btn btn-sm" onClick={() => studyList(list.id)}>Çalış</button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {wordLists.length > 0 && (
+        <>
+          <details className="tools">
+            <summary>Listelerde tekrar eden kelimeleri bul</summary>
+            <div className="actions">
+              <button type="button" className="btn btn-sm" onClick={scanDuplicates} disabled={isScanning}>Tekrarları tara</button>
+              {duplicateReport.length > 0 && (
                 <button
-                  className="btn btn-danger"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleRemoveList(list.id, list.title);
+                  type="button"
+                  className="btn btn-sm is-danger"
+                  onClick={() => {
+                    if (window.confirm(`${duplicateReport.length} tekrar eden kelime, en büyük liste dışındaki listelerden silinsin mi?`)) {
+                      cleanDuplicatesKeepLargest();
+                    }
                   }}
                 >
-                  Sil
+                  Tekrarları temizle, en büyük liste kalsın
                 </button>
-              </div>
+              )}
             </div>
-          ))}
-        </div>
+            {duplicateReport.length > 0 && (
+              <ul className="word-pairs is-scroll">
+                {duplicateReport.map((dup) => (
+                  <li key={dup.word}><strong>{dup.word}</strong><span>{dup.occurrences.map((o) => o.listTitle).join(', ')}</span></li>
+                ))}
+              </ul>
+            )}
+          </details>
+
+          <details className="tools">
+            <summary>Listeleri birleştir</summary>
+            <div className="checks">
+              {listsWithoutUnknown.map((list) => (
+                <label key={list.id}>
+                  <input type="checkbox" checked={mergeSelection.includes(list.id)} onChange={() => toggleMergeSelection(list.id)} />
+                  {list.title} ({list.words.length})
+                </label>
+              ))}
+            </div>
+            <div className="add-word is-merge">
+              <input value={mergeName} onChange={(e) => setMergeName(e.target.value)} aria-label="Birleşik listenin adı" />
+              <button type="button" className="btn" onClick={handleMergeLists} disabled={mergeSelection.length < 2}>
+                {mergeSelection.length < 2 ? 'En az 2 liste seç' : `${mergeSelection.length} listeyi birleştir`}
+              </button>
+            </div>
+          </details>
+
+          {combinedUnknown.length > 0 && (
+            <button
+              type="button"
+              className="link"
+              onClick={() => handleExportWords('Yanlış yaptıklarım', combinedUnknown)}
+            >
+              Yanlış yaptığım {combinedUnknown.length} kelimeyi Excel olarak indir
+            </button>
+          )}
+        </>
       )}
-    </div>
+    </>
   );
 };
 

@@ -1,7 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+// Deneme girişi (test / test) Vercel'in canlı derlemesinde kapalıdır
+const testLoginEnabled = process.env.VERCEL_ENV !== 'production';
+
 export default defineConfig({
+  define: { __TEST_LOGIN__: JSON.stringify(testLoginEnabled) },
   plugins: [react()],
   server: {
     port: 3000,
@@ -17,8 +21,6 @@ export default defineConfig({
           vendor: ['react', 'react-dom', 'react-router-dom'],
           // Firebase chunk - large, separate caching
           firebase: ['firebase/app', 'firebase/firestore', 'firebase/auth'],
-          // Charts - only loaded on analytics page
-          charts: ['recharts'],
           // State management
           state: ['zustand'],
         },

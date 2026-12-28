@@ -1,298 +1,201 @@
 import React, { useEffect, useState } from 'react';
-import { PartOfSpeech, QuizQuestion, Word } from '../types';
-import SelectableText from './SelectableText';
+import type { PartOfSpeech, QuizQuestion, Word } from '../types';
 import { useWordListStore } from '../stores/wordListStore';
+import { DEFAULT_STUDY_LANGUAGE, getStudyLanguageConfig } from '../utils/languages';
+import SelectableText from './SelectableText';
+import SpeakButton from './SpeakButton';
 
-interface MultipleChoiceProps {
-  question: QuizQuestion;
-  onAnswer: (isCorrect: boolean, word: Word, userAnswer: string, direction: 'en-to-tr' | 'tr-to-en' | undefined) => void;
-  optionMeaning?: (option: string) => string;
-  example?: {
-    sentence?: string;
-    translation?: string;
-    loading?: boolean;
-    error?: string;
-    lang?: 'en' | 'tr';
-  };
-  onRequestExample?: (force?: boolean) => void;
-  definition?: {
-    text?: string;
-    loading?: boolean;
-    error?: string;
-  };
-  debugInfo?: string | null;
-  examMode?: boolean;
+interface HelpState {
+  text?: string;
+  translation?: string;
+  loading?: boolean;
+  error?: string;
 }
 
-const getPartOfSpeechLabel = (pos?: PartOfSpeech): string => {
-  if (!pos) return '';
-  const labels: Record<PartOfSpeech, string> = {
-    n: '(n.)',
-    v: '(v.)',
-    adj: '(adj.)',
-    adv: '(adv.)',
-    prep: '(prep.)',
-    conj: '(conj.)',
-    pron: '(pron.)',
-    interj: '(interj.)',
-    det: '(det.)',
-    phr: '(phr.)',
-    '': ''
-  };
-  return labels[pos] || '';
+interface Props {
+  question: QuizQuestion;
+  onAnswer: (isCorrect: boolean, word: Word, userAnswer: string) => void;
+  optionMeaning?: (option: string) => string;
+  example?: HelpState;
+  onRefreshExample: () => void;
+  definition?: HelpState;
+  examMode: boolean;
+}
+
+export const POS_LABELS: Record<PartOfSpeech, string> = {
+  n: 'isim', v: 'fiil', adj: 'sıfat', adv: 'zarf', prep: 'edat', conj: 'bağlaç',
+  pron: 'zamir', interj: 'ünlem', det: 'belirteç', phr: 'deyim', '': '',
 };
 
-const MultipleChoice: React.FC<MultipleChoiceProps> = ({
-  question,
-  onAnswer,
-  optionMeaning,
-  example,
-  onRequestExample,
-  definition,
-  debugInfo,
-  examMode
+const translate = async (text: string, from: string) => {
+  const response = await fetch('/api/translate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, from, to: 'tr' }),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.translation) throw new Error('Çeviri getirilemedi. Biraz sonra tekrar dene.');
+  return data.translation as string;
+};
+
+const MultipleChoice: React.FC<Props> = ({
+  question, onAnswer, optionMeaning, example, onRefreshExample, definition, examMode,
 }) => {
-  const [selectedAnswer, setSelectedAnswer] = useState<string | null>(null);
-  const [showResult, setShowResult] = useState(false);
-  const [isTransitioning, setIsTransitioning] = useState(false);
-  const [selectedWord, setSelectedWord] = useState<string | null>(null);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isTranslating, setIsTranslating] = useState(false);
-  const [translationText, setTranslationText] = useState<string | null>(null);
-  const [translateError, setTranslateError] = useState<string | null>(null);
-  const { addUnknownWord, wordLists } = useWordListStore();
+  const [selected, setSelected] = useState<string | null>(null);
+  const [lookup, setLookup] = useState<{ word: string; translation?: string; error?: string } | null>(null);
+  const { addUnknownWord, wordLists, activeLanguage } = useWordListStore();
+  const language = activeLanguage || DEFAULT_STUDY_LANGUAGE;
+  const source = getStudyLanguageConfig(language).sourceLabel;
+  const isSynonym = question.questionType === 'synonym';
+  const toTurkish = question.direction !== 'tr-to-en';
+  const { word, options = [], correctAnswer } = question;
+  const answered = selected !== null;
+  const showResult = answered && !examMode;
+  const isRight = selected === correctAnswer;
+
+  const answer = (option: string) => {
+    if (answered) return;
+    setSelected(option);
+    onAnswer(option === correctAnswer, word, option);
+  };
 
   useEffect(() => {
-    setSelectedAnswer(null);
-    setShowResult(false);
-    setIsTransitioning(false);
-    setSelectedWord(null);
-    setIsModalOpen(false);
-    setTranslateError(null);
-    setTranslationText(null);
-  }, [question.id]);
+    if (answered) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const position = 'abcd'.includes(key) ? 'abcd'.indexOf(key) : '1234'.indexOf(key);
+      if (key.length === 1 && options[position]) answer(options[position]);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [answered, question.id]);
 
-  const handleOptionClick = (option: string) => {
-    if ((!examMode && showResult) || isTransitioning) return;
-    setSelectedAnswer(option);
-    if (!examMode) setShowResult(true);
-    setIsTransitioning(true);
-    const isCorrect = option === question.correctAnswer;
-    setTimeout(() => onAnswer(isCorrect, question.word, option, question.direction), 1);
-  };
-
-  const handleUnknown = () => {
-    if ((!examMode && showResult) || isTransitioning) return;
-    setSelectedAnswer('UNKNOWN');
-    if (!examMode) setShowResult(true);
-    setIsTransitioning(true);
-    setTimeout(() => onAnswer(false, question.word, 'UNKNOWN', question.direction), 1);
-  };
-
-  const getButtonClass = (option: string) => {
-    const base = 'option-btn';
-    if (examMode) {
-      return `${base} ${selectedAnswer === option ? 'selected-neutral' : ''}`.trim();
-    }
-    if (!showResult) return base;
-    if (option === question.correctAnswer) return `${base} correct`;
-    if (option === selectedAnswer && option !== question.correctAnswer) return `${base} incorrect`;
-    return base;
-  };
-
-  const isSynonymMode = question.questionType === 'synonym';
-  const isEnglishToTurkish = isSynonymMode ? true : question.direction !== 'tr-to-en';
-  const directionLabel = isSynonymMode ? 'İngilizce → İngilizce' : (isEnglishToTurkish ? 'İngilizce → Türkçe' : 'Türkçe → İngilizce');
-  const speakCurrent = () => {
-    const text = isEnglishToTurkish ? question.word.english : question.word.turkish;
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = isEnglishToTurkish ? 'en-US' : 'tr-TR';
-    speechSynthesis.speak(utter);
-  };
-
-  const handleWordClick = (word: string) => {
-    setSelectedWord(word);
-    setIsModalOpen(true);
-    setTranslateError(null);
-    setTranslationText(null);
-    const lang = example?.lang || (question.direction === 'tr-to-en' ? 'tr' : 'en');
-    const target = lang === 'tr' ? 'en' : 'tr';
-    setIsTranslating(true);
-    fetch('/api/translate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: word, from: lang, to: target })
-    })
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || 'Çeviri başarısız');
-        setTranslationText(data.translation || '');
-      })
-      .catch((err: any) => {
-        setTranslateError(err?.message || 'Çeviri yapılamadı');
-      })
-      .finally(() => setIsTranslating(false));
-  };
-
-  const confirmAddUnknown = async () => {
-    if (!selectedWord) return;
-    setIsTranslating(true);
-    setTranslateError(null);
-    const lang = example?.lang || (question.direction === 'tr-to-en' ? 'tr' : 'en');
-    const target = lang === 'tr' ? 'en' : 'tr';
-    const unknownList = wordLists.find((l) => l.id === 'unknown');
-    const normalized = (lang === 'en' ? selectedWord : translationText || selectedWord).trim().toLowerCase();
-    if (unknownList?.words.some((w) => w.english.trim().toLowerCase() === normalized)) {
-      setTranslateError('Bu kelime zaten Bilinmeyenler listesinde.');
-      setIsTranslating(false);
-      return;
-    }
+  const openLookup = async (text: string) => {
+    setLookup({ word: text });
     try {
-      let finalTranslation = translationText;
-      if (!finalTranslation) {
-        const res = await fetch('/api/translate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: selectedWord, from: lang, to: target })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || 'Çeviri başarısız');
-        finalTranslation = data.translation || '';
-      }
-      const english = lang === 'en' ? selectedWord : finalTranslation || selectedWord;
-      const turkish = lang === 'tr' ? selectedWord : finalTranslation || selectedWord;
-      addUnknownWord({ english, turkish, source: 'example' });
-      setIsModalOpen(false);
-    } catch (err: any) {
-      setTranslateError(err?.message || 'Çeviri yapılamadı');
-    } finally {
-      setIsTranslating(false);
+      const translation = await translate(text, language);
+      setLookup((current) => (current?.word === text ? { word: text, translation } : current));
+    } catch (err) {
+      setLookup((current) => (current?.word === text ? { word: text, error: (err as Error).message } : current));
     }
   };
+
+  const isAlreadySaved = (text: string) =>
+    wordLists.some((l) => l.id === 'unknown' && l.words.some((w) => w.english.toLowerCase() === text.toLowerCase()));
+
+  const help = (
+    <>
+      {definition && (
+        <p className="help-line">
+          {definition.loading ? 'Tanım getiriliyor…' : definition.error || definition.text}
+        </p>
+      )}
+      {example && (
+        <div className="help-line">
+          {example.loading && 'Örnek cümle getiriliyor…'}
+          {!example.loading && example.error && <span>{example.error} </span>}
+          {!example.loading && example.text && (
+            <p className="example-text">
+              <SelectableText text={example.text} onWordClick={openLookup} />
+            </p>
+          )}
+          {showResult && example.translation && <p className="muted">{example.translation}</p>}
+          {!example.loading && (example.text || example.error) && (
+            <button type="button" className="link" onClick={onRefreshExample}>
+              {example.error ? 'Tekrar dene' : 'Başka cümle getir'}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
 
   return (
-    <div className="quiz-card">
-      <div className="question-badge">{directionLabel}</div>
-      <div className="question-text-row">
-        <h2 className="question-text">
-          {question.question}
-          {question.word.partOfSpeech && (
-            <span className="part-of-speech"> {getPartOfSpeechLabel(question.word.partOfSpeech)}</span>
-          )}
-        </h2>
-        <button className="question-speak-btn" onClick={speakCurrent} title="Sesli oku">
-          🔊
-        </button>
-      </div>
-      <p className="question-hint">
-        {isSynonymMode
-          ? 'Doğru eş anlamlıyı seç'
-          : (isEnglishToTurkish ? 'Doğru Türkçe karşılığını seç' : 'Doğru İngilizce karşılığını seç')}
+    <section className="question">
+      <p className="question-task">
+        {isSynonym ? 'Eş anlamlısını seç' : toTurkish ? 'Türkçesini seç' : `${source} karşılığını seç`}
       </p>
+      <div className="headword">
+        <h1>{question.question}</h1>
+        {toTurkish && word.partOfSpeech && <span className="pos">{POS_LABELS[word.partOfSpeech]}</span>}
+        <SpeakButton text={question.question} language={toTurkish ? language : 'tr'} />
+      </div>
 
-      {onRequestExample && !examMode && (
-        <div className="example-box">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
-            <div className="example-title">Örnek cümle (Gemini)</div>
-            <button className="btn btn-outline btn-sm" onClick={() => onRequestExample?.(true)} disabled={example?.loading}>
-              {example?.loading ? 'Yükleniyor...' : 'Yeniden getir'}
-            </button>
-          </div>
-          {example?.error && <div className="example-error">{example.error}</div>}
-          {example?.sentence && (
-            <div className="example-sentence">
-              <SelectableText text={example.sentence} onWordClick={handleWordClick} />
-              {showResult && example.translation && (
-                <div className="example-translation">Çeviri: {example.translation}</div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {definition && !examMode && (
-        <div className="example-box" style={{ marginTop: '12px' }}>
-          <div className="example-title">🇬🇧 İngilizce Tanım</div>
-          {definition?.loading && <div className="example-sentence">Yükleniyor...</div>}
-          {definition?.error && <div className="example-error">{definition.error}</div>}
-          {!definition?.loading && definition?.text && (
-            <div className="example-sentence" style={{ fontStyle: 'italic', color: 'var(--text-secondary)' }}>
-              {definition.text}
-            </div>
-          )}
-        </div>
-      )}
-
-      {debugInfo && <div className="example-debug">{debugInfo}</div>}
+      {toTurkish && help}
 
       <div className="options">
-        {question.options?.map((option, index) => (
-          <button
-            key={`${question.id}-${index}`}
-            className={getButtonClass(option)}
-            onClick={() => handleOptionClick(option)}
-            disabled={showResult}
-          >
-            <span className="option-letter">{String.fromCharCode(65 + index)}</span>
-            <span className="option-text">{option}</span>
-            {showResult && optionMeaning && <span className="option-meaning-inline">{optionMeaning(option) || ''}</span>}
-            {showResult && option === question.correctAnswer && <span className="option-icon"></span>}
-            {showResult && option === selectedAnswer && option !== question.correctAnswer && (
-              <span className="option-icon"></span>
-            )}
-          </button>
-        ))}
+        {options.map((option, index) => {
+          let state = '';
+          if (showResult && option === correctAnswer) state = 'is-correct';
+          else if (showResult && option === selected) state = 'is-wrong';
+          else if (examMode && option === selected) state = 'is-correct';
+          return (
+            <button
+              key={option}
+              type="button"
+              className={`option ${state}`}
+              onClick={() => answer(option)}
+              disabled={answered}
+            >
+              <span className="option-bubble" aria-hidden="true">{'ABCD'[index]}</span>
+              <span className="option-text">{option}</span>
+              {showResult && optionMeaning && <span className="option-meaning">{optionMeaning(option)}</span>}
+            </button>
+          );
+        })}
       </div>
 
-      {!showResult && (
-        <div style={{ marginTop: '14px', textAlign: 'center' }}>
-          <button className="btn btn-outline btn-sm" onClick={handleUnknown}>
-            Bilmiyorum / Listeye ekle
-          </button>
-        </div>
+      {!answered && (
+        <button type="button" className="link skip" onClick={() => answer('')}>Bilmiyorum, cevabı göster</button>
       )}
-
-      {!examMode && showResult && (
-        <div className={`result-feedback ${selectedAnswer === question.correctAnswer ? 'correct' : 'incorrect'}`}>
-          {selectedAnswer === question.correctAnswer ? (
-            <>Doğru!</>
-          ) : (
-            <>
-              {selectedAnswer === 'UNKNOWN' ? 'Bilmiyorum olarak işaretlendi. ' : 'Yanlış! '}
-              Doğru cevap: <strong>{question.correctAnswer}</strong>
-            </>
+      {showResult && (
+        <p className={`feedback ${isRight ? 'is-correct' : 'is-wrong'}`} role="status">
+          <strong>{isRight ? 'Doğru.' : 'Yanlış.'}</strong>{' '}
+          {isRight ? '' : `Doğrusu: ${correctAnswer}. `}
+          {!isSynonym && word.synonyms && word.synonyms.length > 0 && (
+            <span className="muted">Eş anlamlı: {word.synonyms.slice(0, 3).join(', ')}</span>
           )}
-        </div>
+        </p>
       )}
 
-      {isModalOpen && selectedWord && (
-        <div className="modal-backdrop">
-          <div className="modal-card">
-            <h4>Bilinmeyen kelime</h4>
-            <p>
-              <strong>{selectedWord}</strong> kelimesini Bilinmeyenler listesine eklemek ister misin?
-            </p>
-            {translationText && (
-              <div style={{ marginBottom: 8, color: 'var(--text-secondary)' }}>
-                Çeviri: <strong>{translationText}</strong>
-              </div>
-            )}
-            {translateError && <div className="example-error" style={{ marginBottom: 8 }}>{translateError}</div>}
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              <button className="btn btn-outline btn-sm" onClick={() => setIsModalOpen(false)} disabled={isTranslating}>
-                İptal
-              </button>
-              <button className="btn btn-primary btn-sm" onClick={confirmAddUnknown} disabled={isTranslating}>
-                {isTranslating ? 'Ekleniyor...' : 'Ekle'}
-              </button>
+      {!toTurkish && help}
+
+      {lookup && (
+        <div className="dialog-backdrop" onClick={() => setLookup(null)}>
+          <div
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={lookup.word}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.key === 'Escape' && setLookup(null)}
+          >
+            <h2>{lookup.word}</h2>
+            <p>{lookup.error || lookup.translation || 'Çevriliyor…'}</p>
+            <div className="actions">
+              {isAlreadySaved(lookup.word) ? (
+                <span className="muted">Bilinmeyenler listende var.</span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!lookup.translation}
+                  onClick={() => {
+                    addUnknownWord({ english: lookup.word, turkish: lookup.translation!, source: 'example' });
+                    setLookup(null);
+                  }}
+                >
+                  Bilinmeyenlere ekle
+                </button>
+              )}
+              <button type="button" className="btn" onClick={() => setLookup(null)} autoFocus>Kapat</button>
             </div>
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 };
 
 export default MultipleChoice;
-
-
