@@ -11,6 +11,7 @@ import {
   getExampleModelLabel,
   isStoredExampleCurrent,
 } from '../utils/exampleGeneration';
+import { AI_ENABLED } from '../utils/ai';
 import { DEFAULT_STUDY_LANGUAGE, getStudyLanguageConfig } from '../utils/languages';
 import { useGermanExampleLevel } from '../hooks/useGermanExampleLevel';
 
@@ -881,18 +882,22 @@ const WordLists: React.FC = () => {
               Adını değiştir
             </button>
             <button type="button" className="btn btn-sm" onClick={() => handleShareList(viewingList)}>Panoya kopyala</button>
-            <button type="button" className="btn btn-sm" onClick={handleGenerateSynonyms} disabled={isGeneratingSynonyms}>
-              Eksik eş anlamlıları üret
-            </button>
-            <button type="button" className="btn btn-sm" onClick={handleGenerateExamples} disabled={isGeneratingExamples}>
-              Eksik örnek cümleleri üret
-            </button>
-            <button type="button" className="btn btn-sm" onClick={handleGenerateDefinitions} disabled={isGeneratingDefinitions}>
-              Eksik tanımları üret
-            </button>
-            <button type="button" className="btn btn-sm" onClick={handleTranslateAll} disabled={isTranslatingAll}>
-              Türkçeleri yeniden çevir
-            </button>
+            {AI_ENABLED && (
+              <>
+                <button type="button" className="btn btn-sm" onClick={handleGenerateSynonyms} disabled={isGeneratingSynonyms}>
+                  Eksik eş anlamlıları üret
+                </button>
+                <button type="button" className="btn btn-sm" onClick={handleGenerateExamples} disabled={isGeneratingExamples}>
+                  Eksik örnek cümleleri üret
+                </button>
+                <button type="button" className="btn btn-sm" onClick={handleGenerateDefinitions} disabled={isGeneratingDefinitions}>
+                  Eksik tanımları üret
+                </button>
+                <button type="button" className="btn btn-sm" onClick={handleTranslateAll} disabled={isTranslatingAll}>
+                  Türkçeleri yeniden çevir
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="btn btn-sm is-danger"
@@ -1013,30 +1018,34 @@ const WordLists: React.FC = () => {
                       <div className="actions">
                         <SpeakButton text={word.english} language={studyLanguage} />
                         <button type="button" className="link" onClick={() => startEditWord(word)}>Düzenle</button>
-                        <button
-                          type="button"
-                          className="link"
-                          onClick={() => handleTranslateWord(word)}
-                          disabled={translatingWordId === word.id}
-                        >
-                          {translatingWordId === word.id ? 'Çevriliyor…' : 'Türkçesini yenile'}
-                        </button>
-                        <button
-                          type="button"
-                          className="link"
-                          onClick={() => handleGenerateExampleForWord(word)}
-                          disabled={generatingExampleId === word.id || isGeneratingExamples}
-                        >
-                          {generatingExampleId === word.id ? 'Üretiliyor…' : 'Örnek cümle üret'}
-                        </button>
-                        <button
-                          type="button"
-                          className="link"
-                          onClick={() => handleGenerateDefinitionForWord(word)}
-                          disabled={generatingDefinitionId === word.id || isGeneratingDefinitions}
-                        >
-                          {generatingDefinitionId === word.id ? 'Üretiliyor…' : 'Tanım üret'}
-                        </button>
+                        {AI_ENABLED && (
+                          <>
+                            <button
+                              type="button"
+                              className="link"
+                              onClick={() => handleTranslateWord(word)}
+                              disabled={translatingWordId === word.id}
+                            >
+                              {translatingWordId === word.id ? 'Çevriliyor…' : 'Türkçesini yenile'}
+                            </button>
+                            <button
+                              type="button"
+                              className="link"
+                              onClick={() => handleGenerateExampleForWord(word)}
+                              disabled={generatingExampleId === word.id || isGeneratingExamples}
+                            >
+                              {generatingExampleId === word.id ? 'Üretiliyor…' : 'Örnek cümle üret'}
+                            </button>
+                            <button
+                              type="button"
+                              className="link"
+                              onClick={() => handleGenerateDefinitionForWord(word)}
+                              disabled={generatingDefinitionId === word.id || isGeneratingDefinitions}
+                            >
+                              {generatingDefinitionId === word.id ? 'Üretiliyor…' : 'Tanım üret'}
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           className="link is-danger"

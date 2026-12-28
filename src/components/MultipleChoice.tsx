@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { PartOfSpeech, QuizQuestion, Word } from '../types';
 import { useWordListStore } from '../stores/wordListStore';
 import { DEFAULT_STUDY_LANGUAGE, getStudyLanguageConfig } from '../utils/languages';
+import { AI_ENABLED } from '../utils/ai';
 import SelectableText from './SelectableText';
 import SpeakButton from './SpeakButton';
 
@@ -97,11 +98,11 @@ const MultipleChoice: React.FC<Props> = ({
           {!example.loading && example.error && <span>{example.error} </span>}
           {!example.loading && example.text && (
             <p className="example-text">
-              <SelectableText text={example.text} onWordClick={openLookup} />
+              <SelectableText text={example.text} onWordClick={AI_ENABLED ? openLookup : undefined} />
             </p>
           )}
           {showResult && example.translation && <p className="muted">{example.translation}</p>}
-          {!example.loading && (example.text || example.error) && (
+          {AI_ENABLED && !example.loading && (example.text || example.error) && (
             <button type="button" className="link" onClick={onRefreshExample}>
               {example.error ? 'Tekrar dene' : 'Başka cümle getir'}
             </button>

@@ -3,6 +3,7 @@ import type { QuizQuestion, Word } from '../types';
 import { checkWrittenAnswer } from '../services/quizEngine';
 import { useWordListStore } from '../stores/wordListStore';
 import { DEFAULT_STUDY_LANGUAGE, getStudyLanguageConfig } from '../utils/languages';
+import { AI_ENABLED } from '../utils/ai';
 import SpeakButton from './SpeakButton';
 
 interface Props {
@@ -43,6 +44,7 @@ const TypeAnswer: React.FC<Props> = ({ question, onAnswer }) => {
     if (!toTurkish && word.synonyms?.some((s) => checkWrittenAnswer(answer, s, language) === 'exact')) {
       return conclude('synonym', answer);
     }
+    if (!AI_ENABLED) return conclude('wrong', answer);
     // Listede olmayan bir karşılık olabilir; servise sor, ulaşılamazsa yerel karar geçerli
     setChecking(true);
     let accepted = false;

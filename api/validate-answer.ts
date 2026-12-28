@@ -37,6 +37,9 @@ export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
+  if (process.env.AI_ENABLED !== 'true') {
+    return res.status(410).json({ error: 'AI features are disabled' });
+  }
 
   const apiKey = process.env.GEMINI_API_KEY;
   const { prompt, correct, user, lang = 'en' } = req.body as ReqBody;

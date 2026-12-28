@@ -7,7 +7,6 @@
 - İngilizce (`lists`) ve Almanca (`lists_de`) için ayrı Firestore koleksiyonları
 - Excel, CSV veya manuel girişle kelime listesi oluşturma
 - Çoktan seçmeli, flashcard, eşleştirme, yazarak cevap ve eş anlamlı quizleri
-- Almanca için A1-A2 düzeyinde Gemini örnek cümleleri
 - Yeni kelimeleri öne alan soru seçimi, zorlanılan kelimeler ve ayrıntılı istatistikler
 - Masaüstü ve mobil uyumlu çalışma paneli
 
@@ -35,14 +34,15 @@ VITE_FIREBASE_MESSAGING_SENDER_ID
 VITE_FIREBASE_APP_ID
 ```
 
-Vercel API fonksiyonları için:
+Yapay zekâ özellikleri şimdilik kapalıdır. Yeniden açmak için `src/utils/ai.ts` içindeki `AI_ENABLED` değerini `true` yap ve Vercel'de şunları tanımla:
 
 ```text
+AI_ENABLED=true
 GEMINI_API_KEY
 GEMINI_MODEL=gemini-2.5-flash
 ```
 
-Mevcut otomatik oturum akışı `VITE_FIREBASE_USER` ve `VITE_FIREBASE_PASS` değişkenlerini de destekler. `VITE_` önekli değerler tarayıcı paketine dahil edildiğinden, herkese açık dağıtımlarda bu yaklaşım yerine etkileşimli Firebase Authentication kullanılması gerekir.
+Giriş, giriş ekranından Firebase Authentication ile yapılır. `test` / `test` hesabı yalnızca tarayıcıdaki örnek kelimelerle çalışır.
 
 ## Doğrulama
 

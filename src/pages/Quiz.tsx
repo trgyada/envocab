@@ -13,6 +13,7 @@ import { uniqueWords, wordKey } from '../services/wordStats';
 import { useUserProgressStore } from '../stores/userProgressStore';
 import { useWordListStore } from '../stores/wordListStore';
 import type { AnswerRecord, QuizQuestion, Word } from '../types';
+import { AI_ENABLED } from '../utils/ai';
 import { getExampleModelLabel, isStoredExampleCurrent } from '../utils/exampleGeneration';
 import { DEFAULT_STUDY_LANGUAGE } from '../utils/languages';
 import type { ResultsState } from './Results';
@@ -131,7 +132,7 @@ const Quiz: React.FC = () => {
         ready.set(word.id, { sentence: word.exampleSentence, translation: word.exampleTranslation });
       }
     });
-    const missing = words.filter((word) => !ready.has(word.id));
+    const missing = AI_ENABLED ? words.filter((word) => !ready.has(word.id)) : [];
     for (let offset = 0; offset < missing.length; offset += SENTENCE_BATCH) {
       const batch = missing.slice(offset, offset + SENTENCE_BATCH);
       try {
@@ -298,6 +299,10 @@ const Quiz: React.FC = () => {
       setExamples((map) => ({ ...map, [word.id]: { text: word.exampleSentence, translation: word.exampleTranslation } }));
       return;
     }
+    if (!AI_ENABLED) {
+      setExamples((map) => ({ ...map, [word.id]: { error: 'Bu kelimenin kayıtlı örnek cümlesi yok.' } }));
+      return;
+    }
     setExamples((map) => ({ ...map, [word.id]: { ...map[word.id], loading: true, error: undefined } }));
     try {
       const data = await postJson(
@@ -321,6 +326,10 @@ const Quiz: React.FC = () => {
   const loadDefinition = async (word: Word) => {
     if (word.englishDefinition) {
       setDefinitions((map) => ({ ...map, [word.id]: { text: word.englishDefinition } }));
+      return;
+    }
+    if (!AI_ENABLED) {
+      setDefinitions((map) => ({ ...map, [word.id]: { error: 'Bu kelimenin kayıtlı tanımı yok.' } }));
       return;
     }
     setDefinitions((map) => ({ ...map, [word.id]: { loading: true } }));
