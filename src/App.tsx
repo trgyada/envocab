@@ -1,112 +1,72 @@
-import React, { useEffect, useState, Suspense, lazy, memo } from 'react';
+import React, { useEffect, useState, Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, NavLink, Navigate } from 'react-router-dom';
-import { BarChart3, BookOpen, Home as HomeIcon, Library, Play, Sparkles } from 'lucide-react';
+import { ChartNoAxesColumn, House, LibraryBig, LogOut, PencilLine } from 'lucide-react';
 import { useWordListStore } from './stores/wordListStore';
-import { STUDY_LANGUAGES, StudyLanguage, getStudyLanguageConfig } from './utils/languages';
+import { useAuthStore } from './stores/authStore';
+import { VISIBLE_STUDY_LANGUAGES } from './utils/languages';
+import Login from './pages/Login';
+import Wordmark from './components/Wordmark';
 
-// Lazy load pages for better initial load performance
 const Home = lazy(() => import('./pages/Home'));
 const Quiz = lazy(() => import('./pages/Quiz'));
 const Results = lazy(() => import('./pages/Results'));
 const Analytics = lazy(() => import('./pages/Analytics'));
 const WordLists = lazy(() => import('./pages/WordLists'));
 
-const PageLoader = () => (
-  <div className="page-loader" role="status" aria-live="polite">
-    <div className="loading-spinner">Yükleniyor...</div>
-  </div>
-);
+const Loading = () => <p className="loading" role="status">Yükleniyor…</p>;
 
-const LanguageGate: React.FC<{ onSelect: (language: StudyLanguage) => void }> = ({ onSelect }) => (
-  <main className="language-gate">
-    <section className="language-gate-panel">
-      <div className="language-gate-mark" aria-hidden="true">
-        <Sparkles size={24} />
-      </div>
-      <span className="language-gate-eyebrow">VocabMaster</span>
-      <h1>Çalışmak istediğin dili seç</h1>
-      <p>Listeler, quizler ve bulut kayıtları seçilen dile göre ayrı tutulur.</p>
-      <div className="language-gate-options">
-        {STUDY_LANGUAGES.map((language) => (
-          <button
-            key={language.id}
-            type="button"
-            className="language-gate-option"
-            onClick={() => onSelect(language.id)}
-          >
-            <span className="language-gate-flag">{language.flag}</span>
-            <span>
-              <strong>{language.name}</strong>
-              <small>{language.nativeName}</small>
-            </span>
-          </button>
-        ))}
-      </div>
-    </section>
-  </main>
-);
-
-const navItems = [
-  { to: '/', label: 'Ana Sayfa', icon: HomeIcon, end: true },
-  { to: '/word-lists', label: 'Listeler', icon: Library },
-  { to: '/quiz', label: 'Quiz', icon: Play },
-  { to: '/analytics', label: 'İstatistik', icon: BarChart3 },
+const NAV_ITEMS = [
+  { to: '/', label: 'Bugün', icon: House },
+  { to: '/quiz', label: 'Çalış', icon: PencilLine },
+  { to: '/word-lists', label: 'Listeler', icon: LibraryBig },
+  { to: '/analytics', label: 'İstatistik', icon: ChartNoAxesColumn },
 ];
 
-const Navigation: React.FC = memo(() => {
+const Header: React.FC = () => {
   const activeLanguage = useWordListStore((state) => state.activeLanguage);
   const setActiveLanguage = useWordListStore((state) => state.setActiveLanguage);
-  const languageConfig = getStudyLanguageConfig(activeLanguage);
+  const name = useAuthStore((state) => state.name);
+  const logout = useAuthStore((state) => state.logout);
+
+  const handleLogout = () => {
+    const unsaved = Object.keys(useWordListStore.getState().pendingSaves).length > 0;
+    if (unsaved && !window.confirm('Buluta kaydedilmemiş değişikliklerin var. Yine de çıkmak istiyor musun?')) return;
+    logout();
+  };
 
   return (
-    <nav className="navbar">
-      <div className="navbar-content">
-        <div className="navbar-center">
-          <Link to="/" aria-label="VocabMaster ana sayfa" className="logo-text">
-            <span className="logo-mark" aria-hidden="true">
-              <BookOpen size={19} strokeWidth={2.4} />
-            </span>
-            <span className="logo-wordmark">VocabMaster</span>
-          </Link>
-        </div>
-        <div className="navbar-links" aria-label="Ana menü">
-          {navItems.map(({ to, label, icon: Icon, end }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
-            >
-              <span className="nav-icon" aria-hidden="true">
-                <Icon size={18} strokeWidth={2.2} />
-              </span>
-              <span>{label}</span>
+    <header className="topbar">
+      <div className="topbar-inner">
+        <Link to="/" aria-label="VocabMaster ana sayfa"><Wordmark /></Link>
+        <nav className="nav" aria-label="Ana menü">
+          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+            <NavLink key={to} to={to} end={to === '/'}>
+              <Icon size={21} strokeWidth={1.8} aria-hidden="true" />
+              {label}
             </NavLink>
           ))}
-        </div>
-        <div className="language-switcher" aria-label="Çalışma dili">
-          {STUDY_LANGUAGES.map((language) => (
-            <button
-              key={language.id}
-              type="button"
-              className={`language-switcher-btn ${languageConfig.id === language.id ? 'active' : ''}`}
-              onClick={() => {
-                if (languageConfig.id !== language.id) setActiveLanguage(language.id);
-              }}
-              aria-label={`${language.name} çalış`}
-              aria-pressed={languageConfig.id === language.id}
+        </nav>
+        <div className="account">
+          {VISIBLE_STUDY_LANGUAGES.length > 1 && (
+            <select
+              aria-label="Çalışma dili"
+              value={activeLanguage ?? ''}
+              onChange={(e) => setActiveLanguage(e.target.value as 'en' | 'de')}
             >
-              <span>{language.flag}</span>
-              <span>{language.sourceShortLabel}</span>
-            </button>
-          ))}
+              {VISIBLE_STUDY_LANGUAGES.map((language) => (
+                <option key={language.id} value={language.id}>{language.name}</option>
+              ))}
+            </select>
+          )}
+          <span className="account-name">{name}</span>
+          <button type="button" onClick={handleLogout} aria-label="Çıkış yap" title="Çıkış yap">
+            <LogOut size={18} aria-hidden="true" />
+          </button>
         </div>
       </div>
-    </nav>
+    </header>
   );
-});
-
-Navigation.displayName = 'Navigation';
+};
 
 const SYNC_NOTICE_DELAY_MS = 10000;
 
@@ -134,35 +94,29 @@ const SyncNotice: React.FC = () => {
   return (
     <div className="sync-notice" role="status">
       <span>Son değişiklikler bu cihazda duruyor, henüz buluta kaydedilemedi.</span>
-      <button type="button" className="btn btn-outline btn-sm" onClick={retryPendingSaves}>
-        Tekrar dene
-      </button>
+      <button type="button" className="link" onClick={retryPendingSaves}>Tekrar dene</button>
     </div>
   );
 };
 
 const App: React.FC = () => {
-  // Use shallow selector to avoid unnecessary re-renders
+  const status = useAuthStore((state) => state.status);
   const activeLanguage = useWordListStore((state) => state.activeLanguage);
-  const setActiveLanguage = useWordListStore((state) => state.setActiveLanguage);
   const hydrateFromCloud = useWordListStore((state) => state.hydrateFromCloud);
 
   useEffect(() => {
-    if (activeLanguage) {
-      hydrateFromCloud(activeLanguage);
-    }
-  }, [activeLanguage, hydrateFromCloud]);
+    if (status === 'signed-in' && activeLanguage) hydrateFromCloud(activeLanguage);
+  }, [status, activeLanguage, hydrateFromCloud]);
 
-  if (!activeLanguage) {
-    return <LanguageGate onSelect={setActiveLanguage} />;
-  }
+  if (status === 'loading') return <Loading />;
+  if (status === 'signed-out') return <Login />;
 
   return (
     <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <Navigation />
+      <Header />
       <SyncNotice />
-      <main>
-        <Suspense fallback={<PageLoader />}>
+      <main className="page">
+        <Suspense fallback={<Loading />}>
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/quiz" element={<Quiz />} />

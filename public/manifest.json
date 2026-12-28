@@ -1,27 +1,16 @@
 {
-  "name": "EN Vocab - Kelime Quiz Uygulaması",
-  "short_name": "EN Vocab",
-  "description": "İngilizce kelime öğrenme uygulaması - Flashcard, Quiz ve daha fazlası",
+  "name": "VocabMaster",
+  "short_name": "VocabMaster",
+  "description": "YDS ve YÖKDİL için kelime çalışma uygulaması",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f0f1a",
-  "theme_color": "#667eea",
-  "orientation": "portrait-primary",
+  "background_color": "#F2F6FA",
+  "theme_color": "#03203D",
   "icons": [
-    {
-      "src": "/icons/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/icon.svg",
-      "sizes": "512x512",
-      "type": "image/svg+xml",
-      "purpose": "maskable"
-    }
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
   ],
-  "categories": ["education", "utilities"],
+  "categories": ["education"],
   "lang": "tr",
   "dir": "ltr"
 }

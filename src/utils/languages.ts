@@ -49,6 +49,14 @@ export const STUDY_LANGUAGES: StudyLanguageConfig[] = [
   },
 ];
 
+/** Almanca şimdilik gizli; geri açmak için buraya 'de' eklemek yeterli */
+const VISIBLE_LANGUAGE_IDS: StudyLanguage[] = ['en'];
+
+export const VISIBLE_STUDY_LANGUAGES = STUDY_LANGUAGES.filter((item) => VISIBLE_LANGUAGE_IDS.includes(item.id));
+
+export const isVisibleLanguage = (language?: StudyLanguage | null) =>
+  Boolean(language && VISIBLE_LANGUAGE_IDS.includes(language));
+
 export const getStudyLanguageConfig = (language?: StudyLanguage | null) =>
   STUDY_LANGUAGES.find((item) => item.id === language) ||
   STUDY_LANGUAGES.find((item) => item.id === DEFAULT_STUDY_LANGUAGE)!;

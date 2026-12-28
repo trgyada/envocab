@@ -1,208 +1,87 @@
-import React, { useState, useEffect } from 'react';
-import { Word } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Word } from '../types';
 import { shuffleArray } from '../services/quizEngine';
-import { useWordListStore } from '../stores/wordListStore';
-import { DEFAULT_STUDY_LANGUAGE, getStudyLanguageConfig } from '../utils/languages';
 
-interface MatchingProps {
+interface Props {
   words: Word[];
-  onComplete: (correct: number, total: number, wrongWords: Word[]) => void;
-  onExit?: () => void;
-  onWordResult?: (wordId: string, isCorrect: boolean) => void;
+  onWordResult: (word: Word, isCorrect: boolean) => void;
+  onComplete: (wrongIds: Set<string>) => void;
 }
 
-interface Card {
-  id: string;
-  text: string;
-  type: 'english' | 'turkish';
-  wordId: string;
-  isMatched: boolean;
-}
+type Side = 'source' | 'target';
 
-const Matching: React.FC<MatchingProps> = ({ words, onComplete, onExit, onWordResult }) => {
-  const activeLanguage = useWordListStore((state) => state.activeLanguage);
-  const languageConfig = getStudyLanguageConfig(activeLanguage || DEFAULT_STUDY_LANGUAGE);
-  const [cards, setCards] = useState<Card[]>([]);
-  const [selectedCard, setSelectedCard] = useState<Card | null>(null);
-  const [matchedPairs, setMatchedPairs] = useState<string[]>([]);
-  const [wrongAttempts, setWrongAttempts] = useState<string[]>([]);
-  const [isChecking, setIsChecking] = useState(false);
+const Matching: React.FC<Props> = ({ words, onWordResult, onComplete }) => {
+  const columns = useMemo(() => ({ source: shuffleArray(words), target: shuffleArray(words) }), [words]);
+  const [picked, setPicked] = useState<{ side: Side; id: string } | null>(null);
+  const [matched, setMatched] = useState<Set<string>>(new Set());
+  const [clash, setClash] = useState<{ source: string; target: string } | null>(null);
+  const wrongRef = useRef(new Set<string>());
 
   useEffect(() => {
-    // Kartları oluştur
-    const gameWords = words.slice(0, 8);
-    
-    const englishCards: Card[] = gameWords.map((word, idx) => ({
-      id: `eng-${idx}`,
-      text: word.english,
-      type: 'english',
-      wordId: word.id,
-      isMatched: false,
-    }));
+    if (!clash) return;
+    const id = window.setTimeout(() => setClash(null), 500);
+    return () => window.clearTimeout(id);
+  }, [clash]);
 
-    const turkishCards: Card[] = gameWords.map((word, idx) => ({
-      id: `tr-${idx}`,
-      text: word.turkish,
-      type: 'turkish',
-      wordId: word.id,
-      isMatched: false,
-    }));
+  useEffect(() => {
+    if (matched.size < words.length) return;
+    const id = window.setTimeout(() => onComplete(wrongRef.current), 500);
+    return () => window.clearTimeout(id);
+  }, [matched]);
 
-    // Kartları karıştır
-    setCards(shuffleArray([...englishCards, ...turkishCards]));
-  }, [words]);
-
-  const handleCardClick = (card: Card) => {
-    if (isChecking || card.isMatched) return;
-
-    // Eğer hiç kart seçili değilse
-    if (!selectedCard) {
-      setSelectedCard(card);
+  const pick = (side: Side, id: string) => {
+    if (clash) return;
+    if (!picked || picked.side === side) {
+      setPicked(picked?.id === id ? null : { side, id });
       return;
     }
-
-    // Aynı karta tıklandıysa seçimi kaldır
-    if (selectedCard.id === card.id) {
-      setSelectedCard(null);
+    const pair = side === 'source' ? { source: id, target: picked.id } : { source: picked.id, target: id };
+    setPicked(null);
+    const word = words.find((w) => w.id === pair.source)!;
+    if (pair.source === pair.target) {
+      // İlk denemede bilinmeyen kelime doğru sayılmaz
+      if (!wrongRef.current.has(word.id)) onWordResult(word, true);
+      setMatched(new Set(matched).add(word.id));
       return;
     }
-
-    // Aynı tip kart seçildiyse değiştir
-    if (selectedCard.type === card.type) {
-      setSelectedCard(card);
-      return;
+    if (!wrongRef.current.has(word.id)) {
+      wrongRef.current.add(word.id);
+      onWordResult(word, false);
     }
-
-    // Eşleşme kontrolü
-    setIsChecking(true);
-    
-    if (selectedCard.wordId === card.wordId) {
-      // Doğru eşleşme - önce matched olarak işaretle
-      setCards((prev) =>
-        prev.map((c) =>
-          c.wordId === selectedCard.wordId ? { ...c, isMatched: true } : c
-        )
-      );
-      
-      // Kelime başarısını güncelle
-      if (onWordResult) {
-        onWordResult(selectedCard.wordId, true);
-      }
-      
-      // Animasyon bittikten sonra listeden kaldır (0.3s animasyon)
-      setTimeout(() => {
-        setMatchedPairs((prev) => [...prev, selectedCard.wordId]);
-      }, 50);
-      
-      // Tamamlandı mı kontrol et
-      const newMatchedCount = matchedPairs.length + 1;
-      const totalPairs = words.slice(0, 8).length;
-      
-      if (newMatchedCount === totalPairs) {
-        const wrongWords = words.filter((w) => wrongAttempts.includes(w.id));
-        setTimeout(() => {
-          onComplete(totalPairs - wrongWords.length, totalPairs, wrongWords);
-        }, 1000);
-      }
-    } else {
-      // Yanlış eşleşme
-      if (!wrongAttempts.includes(selectedCard.wordId)) {
-        setWrongAttempts((prev) => [...prev, selectedCard.wordId]);
-        // Kelime başarısını güncelle (yanlış)
-        if (onWordResult) {
-          onWordResult(selectedCard.wordId, false);
-        }
-      }
-    }
-
-    setTimeout(() => {
-      setSelectedCard(null);
-      setIsChecking(false);
-    }, 300);
+    setClash(pair);
   };
 
-  const getCardClass = (card: Card) => {
-    let className = 'matching-card';
-    
-    if (card.isMatched) {
-      className += ' matched hidden';
-    } else if (selectedCard?.id === card.id) {
-      className += ' selected';
-    }
-    
-    return className;
-  };
-
-  // Eşleşen kartlar animasyon bittikten sonra gizlenir
-  const visibleCards = cards.filter(card => !matchedPairs.includes(card.wordId));
-  const progress = (matchedPairs.length / words.slice(0, 8).length) * 100;
+  const renderColumn = (side: Side) => (
+    <div className="match-column">
+      {columns[side].map((word) => {
+        const state = matched.has(word.id)
+          ? 'is-matched'
+          : clash?.[side] === word.id
+            ? 'is-wrong'
+            : picked?.side === side && picked.id === word.id
+              ? 'is-picked'
+              : '';
+        return (
+          <button
+            key={word.id}
+            type="button"
+            className={`match-card ${state}`}
+            disabled={matched.has(word.id)}
+            aria-pressed={state === 'is-picked'}
+            onClick={() => pick(side, word.id)}
+          >
+            {side === 'source' ? word.english : word.turkish}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
-    <div className="matching-container">
-      {/* Çıkış Butonu */}
-      {onExit && (
-        <button 
-          className="quiz-exit-btn"
-          onClick={onExit}
-          title="Quizden Çık"
-        >
-          ✕
-        </button>
-      )}
-      
-      <h1 style={{ textAlign: 'center', marginBottom: '20px' }}>🔗 Eşleştirme Oyunu</h1>
-      
-      <div style={{ marginBottom: '30px' }}>
-        <div className="quiz-progress">
-          <div 
-            className="quiz-progress-bar" 
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-        <p style={{ textAlign: 'center', marginTop: '10px', color: 'var(--text-secondary)' }}>
-          {matchedPairs.length} / {words.slice(0, 8).length} eşleşme tamamlandı
-        </p>
-      </div>
-
-      <p style={{ textAlign: 'center', marginBottom: '20px', color: 'var(--text-secondary)' }}>
-        {languageConfig.sourceLabel} kelimeyi Türkçe karşılığıyla eşleştirin
-      </p>
-
-      <div className="matching-grid">
-        {visibleCards.map((card) => (
-          <div
-            key={card.id}
-            className={getCardClass(card)}
-            onClick={() => handleCardClick(card)}
-            style={{
-              backgroundColor: card.type === 'english' 
-                ? 'rgba(99, 102, 241, 0.1)' 
-                : 'rgba(16, 185, 129, 0.1)',
-              borderColor: selectedCard?.id === card.id 
-                ? 'var(--primary-color)' 
-                : 'var(--border-color)',
-            }}
-          >
-            <span style={{ 
-              fontSize: '0.75rem', 
-              color: 'var(--text-secondary)',
-              display: 'block',
-              marginBottom: '5px'
-            }}>
-              {card.type === 'english' ? `${languageConfig.flag} ${languageConfig.sourceShortLabel}` : '🇹🇷 TR'}
-            </span>
-            {card.text}
-          </div>
-        ))}
-      </div>
-
-      {visibleCards.length === 0 && (
-        <div style={{ textAlign: 'center', padding: '40px', color: 'var(--success-color)' }}>
-          <h2>🎉 Tebrikler!</h2>
-          <p>Tüm eşleştirmeleri tamamladınız!</p>
-        </div>
-      )}
-    </div>
+    <section className="question">
+      <p className="question-task">Soldan bir kelime, sağdan anlamını seç. {matched.size}/{words.length} eşleşti.</p>
+      <div className="match">{renderColumn('source')}{renderColumn('target')}</div>
+    </section>
   );
 };
 

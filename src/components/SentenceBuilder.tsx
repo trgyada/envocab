@@ -5,7 +5,7 @@ import { speakText } from '../utils/speech';
 
 type Props = {
   question: QuizQuestion;
-  onAnswer: (isCorrect: boolean, word: Word, userAnswer: string, direction: 'tr-to-en') => void;
+  onAnswer: (isCorrect: boolean, word: Word, userAnswer: string) => void;
 };
 
 type SentenceToken = {
@@ -69,13 +69,13 @@ const SentenceBuilder: React.FC<Props> = ({ question, onAnswer }) => {
     if (result || selectedIds.length !== sourceTokens.length) return;
     const isCorrect = normalizeSentence(userSentence) === normalizeSentence(question.correctAnswer);
     setResult(isCorrect ? 'correct' : 'wrong');
-    onAnswer(isCorrect, question.word, userSentence, 'tr-to-en');
+    onAnswer(isCorrect, question.word, userSentence);
   };
 
   const skip = () => {
     if (result) return;
     setResult('wrong');
-    onAnswer(false, question.word, 'UNKNOWN', 'tr-to-en');
+    onAnswer(false, question.word, '');
   };
 
   const reset = () => {

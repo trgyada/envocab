@@ -8,6 +8,7 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import { isTestSession } from '../utils/session';
 import { WordList, Word } from '../types';
 import { DEFAULT_STUDY_LANGUAGE, StudyLanguage, getStudyLanguageConfig } from '../utils/languages';
 
@@ -125,6 +126,7 @@ export const saveWordListToFirestore = async (
   list: WordList,
   language: StudyLanguage = list.language || DEFAULT_STUDY_LANGUAGE
 ) => {
+  if (isTestSession) return;
   const ref = doc(db, getCollectionName(language), list.id);
   await setDoc(ref, serializeWordList(list, language), { merge: true });
 };
@@ -133,6 +135,7 @@ export const deleteWordListFromFirestore = async (
   id: string,
   language: StudyLanguage = DEFAULT_STUDY_LANGUAGE
 ) => {
+  if (isTestSession) return;
   const ref = doc(db, getCollectionName(language), id);
   await deleteDoc(ref);
 };

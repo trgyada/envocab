@@ -8,7 +8,7 @@
 - Excel, CSV veya manuel girişle kelime listesi oluşturma
 - Çoktan seçmeli, flashcard, eşleştirme, yazarak cevap ve eş anlamlı quizleri
 - Almanca için A1-A2 düzeyinde Gemini örnek cümleleri
-- SM-2 tabanlı tekrar seçimi, zor kelime havuzu ve ayrıntılı istatistikler
+- Yeni kelimeleri öne alan soru seçimi, zorlanılan kelimeler ve ayrıntılı istatistikler
 - Masaüstü ve mobil uyumlu çalışma paneli
 
 ## Yerel Çalıştırma

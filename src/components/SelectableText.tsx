@@ -36,6 +36,7 @@ const SelectableText: React.FC<SelectableTextProps> = ({ text, onWordClick }) =>
             key={idx}
             className="selectable-word"
             onClick={() => onWordClick(part.trim())}
+            onKeyDown={(event) => event.key === 'Enter' && onWordClick(part.trim())}
             role="button"
             tabIndex={0}
           >

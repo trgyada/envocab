@@ -7,7 +7,9 @@ import {
   saveWordListToFirestore, 
   deleteWordListFromFirestore 
 } from '../services/firestoreWordLists';
-import { DEFAULT_STUDY_LANGUAGE, StudyLanguage } from '../utils/languages';
+import { DEFAULT_STUDY_LANGUAGE, StudyLanguage, isVisibleLanguage } from '../utils/languages';
+import { appStorage, isTestSession } from '../utils/session';
+import { wordKey } from '../services/wordStats';
 
 // ==========================================
 // DEBOUNCE UTILITY - Prevents excessive Firestore syncs
@@ -90,8 +92,8 @@ interface WordListState {
   removeWordList: (id: string) => void;
   selectWordList: (id: string | null) => void;
   getSelectedList: () => WordList | null;
-  updateWordMastery: (listId: string, wordId: string, isCorrect: boolean) => void;
-  getWordsByMastery: (listId: string, maxMastery: number) => Word[];
+  /** Cevabı, kelimenin bulunduğu bütün listelere işler */
+  recordAnswer: (word: Word, isCorrect: boolean) => void;
   addWordToList: (listId: string, english: string, turkish: string) => void;
   removeWordFromList: (listId: string, wordId: string) => void;
   updateWord: (
@@ -121,7 +123,7 @@ interface WordListState {
 export const useWordListStore = create<WordListState>()(
   persist(
     (set, get) => ({
-      activeLanguage: null,
+      activeLanguage: DEFAULT_STUDY_LANGUAGE,
       wordLists: [],
       selectedListId: null,
       pendingSaves: {},
@@ -134,6 +136,13 @@ export const useWordListStore = create<WordListState>()(
       },
       hydrateFromCloud: async (language) => {
         const targetLanguage = language || get().activeLanguage || DEFAULT_STUDY_LANGUAGE;
+        if (isTestSession) {
+          if (get().wordLists.length === 0) {
+            const { createSampleLists } = await import('../data/sampleLists');
+            set({ wordLists: createSampleLists() });
+          }
+          return;
+        }
         const startedAt = Date.now();
         try {
           const cloudLists = await fetchWordListsFromFirestore(targetLanguage);
@@ -247,44 +256,36 @@ export const useWordListStore = create<WordListState>()(
         return wordLists.find((list) => list.id === selectedListId) || null;
       },
 
-      updateWordMastery: (listId, wordId, isCorrect) => {
-        let updatedList: WordList | null = null;
+      recordAnswer: (answered, isCorrect) => {
+        const key = wordKey(answered);
+        const updatedLists: WordList[] = [];
         set((state) => ({
           wordLists: state.wordLists.map((list) => {
-            if (list.id !== listId) return list;
-            
+            if (!list.words.some((word) => wordKey(word) === key)) return list;
             const nextList = {
               ...list,
               updatedAt: new Date(),
               words: list.words.map((word) => {
-                if (word.id !== wordId) return word;
-                
-                const newCorrect = word.correctCount + (isCorrect ? 1 : 0);
-                const newIncorrect = word.incorrectCount + (isCorrect ? 0 : 1);
-                const total = newCorrect + newIncorrect;
-                const newMastery = total > 0 ? Math.round((newCorrect / total) * 100) : 0;
-                
+                if (wordKey(word) !== key) return word;
+                const correctCount = word.correctCount + (isCorrect ? 1 : 0);
+                const incorrectCount = word.incorrectCount + (isCorrect ? 0 : 1);
                 return {
                   ...word,
-                  correctCount: newCorrect,
-                  incorrectCount: newIncorrect,
-                  mastery: newMastery,
+                  correctCount,
+                  incorrectCount,
+                  mastery: Math.round((correctCount / (correctCount + incorrectCount)) * 100),
                   lastPracticed: new Date(),
                 };
               }),
             };
-            updatedList = nextList;
+            updatedLists.push(nextList);
             return nextList;
           }),
         }));
-
-        // Use debounced sync to prevent excessive Firestore writes
-        if (updatedList) {
-          debouncedSync(resolveListLanguage(updatedList, get().activeLanguage), listId, updatedList, get().syncList);
-        }
+        updatedLists.forEach((list) =>
+          debouncedSync(resolveListLanguage(list, get().activeLanguage), list.id, list, get().syncList)
+        );
       },
-
-
 
       updateWordsSynonyms: (listId, updates) => {
         if (!updates.length) return;
@@ -311,12 +312,6 @@ export const useWordListStore = create<WordListState>()(
         if (updatedList) {
           debouncedSync(resolveListLanguage(updatedList, get().activeLanguage), listId, updatedList, get().syncList);
         }
-      },
-
-      getWordsByMastery: (listId, maxMastery) => {
-        const list = get().wordLists.find((l) => l.id === listId);
-        if (!list) return [];
-        return list.words.filter((word) => word.mastery <= maxMastery);
       },
 
       addWordToList: (listId, english, turkish) => {
@@ -529,6 +524,15 @@ export const useWordListStore = create<WordListState>()(
     }),
     {
       name: 'word-lists-storage',
+      storage: appStorage,
+      // Gizlenen bir dilde kalmış oturumları görünür dile al; o dilin listeleri bulutta durur
+      merge: (persisted, current) => {
+        const saved = (persisted || {}) as Partial<WordListState>;
+        const merged = { ...current, ...saved };
+        return isVisibleLanguage(merged.activeLanguage)
+          ? merged
+          : { ...merged, activeLanguage: DEFAULT_STUDY_LANGUAGE, wordLists: [], selectedListId: null };
+      },
     }
   )
 );
