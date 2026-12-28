@@ -39,6 +39,9 @@ const serializeWord = (word: Word) => {
     lastPracticed: toTimestamp(word.lastPracticed),
   };
 
+  if (word.blankCount) {
+    base.blankCount = word.blankCount;
+  }
   if (word.partOfSpeech) {
     base.partOfSpeech = word.partOfSpeech;
   }
@@ -94,6 +97,7 @@ const deserializeWord = (raw: any): Word => ({
   mastery: raw.mastery ?? 0,
   correctCount: raw.correctCount ?? 0,
   incorrectCount: raw.incorrectCount ?? 0,
+  blankCount: raw.blankCount ?? 0,
   lastPracticed: toDate(raw.lastPracticed),
   exampleSentence: raw.exampleSentence,
   exampleTranslation: raw.exampleTranslation,
@@ -102,6 +106,9 @@ const deserializeWord = (raw: any): Word => ({
   exampleUpdatedAt: toDate(raw.exampleUpdatedAt),
   englishDefinition: raw.englishDefinition,
   synonyms: Array.isArray(raw.synonyms) ? raw.synonyms : undefined,
+  tags: Array.isArray(raw.tags) ? raw.tags : undefined,
+  difficultyLevel: raw.difficultyLevel,
+  frequencyRank: raw.frequencyRank,
 });
 
 const deserializeWordList = (id: string, data: any, language: StudyLanguage): WordList => ({

@@ -1,6 +1,6 @@
 import { QuizDirection, QuizQuestion, QuizType, Word } from '../types';
 import { createId } from '../utils/id';
-import { attempts, getWordStatus } from './wordStats';
+import { attempts, getWordStatus, missed } from './wordStats';
 
 /** Fisher-Yates */
 export const shuffleArray = <T>(array: T[]): T[] => {
@@ -19,7 +19,7 @@ export const calculateScore = (correct: number, total: number): number =>
 // KELİME SEÇİMİ
 // ==========================================
 
-/** fresh: önce hiç görülmeyenler · wrong: yanlış yapılanlar · random: rastgele */
+/** fresh: önce hiç görülmeyenler · wrong: yanlış yapılan ve boş bırakılanlar · random: rastgele */
 export type WordChoice = 'fresh' | 'wrong' | 'random';
 
 const REVIEW_SHARE = 0.2;
@@ -41,7 +41,7 @@ export const pickQuizWords = (words: Word[], limit: number, choice: WordChoice, 
 
   const oldestFirst = shuffled.filter((w) => attempts(w) > 0).sort((a, b) => lastSeen(a) - lastSeen(b));
   if (choice === 'wrong') {
-    return shuffleArray(oldestFirst.filter((w) => w.incorrectCount > 0).slice(0, limit));
+    return shuffleArray(oldestFirst.filter((w) => missed(w) > 0).slice(0, limit));
   }
 
   const unseen = shuffled.filter((w) => attempts(w) === 0);

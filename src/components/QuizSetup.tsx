@@ -60,7 +60,7 @@ const TYPES: { value: QuizType; label: string; hint: string }[] = [
 
 const CHOICES: { value: WordChoice; label: string; hint: string }[] = [
   { value: 'fresh', label: 'Önce yeni kelimeler', hint: 'Görmediklerin, sonra en eski sorulanlar' },
-  { value: 'wrong', label: 'Yanlış yaptıklarım', hint: 'En az bir kez yanlış cevapladıkların' },
+  { value: 'wrong', label: 'Bilemediklerim', hint: 'Yanlış yaptıkların ve boş bıraktıkların' },
   { value: 'random', label: 'Rastgele', hint: 'Geçmişine bakmadan karışık' },
 ];
 

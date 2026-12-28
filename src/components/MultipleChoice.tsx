@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { PartOfSpeech, QuizQuestion, Word } from '../types';
 import { useWordListStore } from '../stores/wordListStore';
 import { DEFAULT_STUDY_LANGUAGE, getStudyLanguageConfig } from '../utils/languages';
@@ -53,6 +53,13 @@ const MultipleChoice: React.FC<Props> = ({
   const answered = selected !== null;
   const showResult = answered && !examMode;
   const isRight = selected === correctAnswer;
+  const isBlank = selected === '';
+  const feedbackRef = useRef<HTMLParagraphElement>(null);
+
+  // Küçük ekranda doğru cevap "Sonraki soru" düğmesinin altında kalmasın
+  useEffect(() => {
+    if (showResult) feedbackRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [showResult]);
 
   const answer = (option: string) => {
     if (answered) return;
@@ -101,7 +108,8 @@ const MultipleChoice: React.FC<Props> = ({
               <SelectableText text={example.text} onWordClick={AI_ENABLED ? openLookup : undefined} />
             </p>
           )}
-          {showResult && example.translation && <p className="muted">{example.translation}</p>}
+          {/* Şıkların üstündeyken çeviri araya girip şıkları kaydırmasın; o zaman sonucun altında gösterilir */}
+          {showResult && !toTurkish && example.translation && <p className="muted">{example.translation}</p>}
           {AI_ENABLED && !example.loading && (example.text || example.error) && (
             <button type="button" className="link" onClick={onRefreshExample}>
               {example.error ? 'Tekrar dene' : 'Başka cümle getir'}
@@ -151,11 +159,14 @@ const MultipleChoice: React.FC<Props> = ({
         <button type="button" className="link skip" onClick={() => answer('')}>Bilmiyorum, cevabı göster</button>
       )}
       {showResult && (
-        <p className={`feedback ${isRight ? 'is-correct' : 'is-wrong'}`} role="status">
-          <strong>{isRight ? 'Doğru.' : 'Yanlış.'}</strong>{' '}
+        <p ref={feedbackRef} className={`feedback ${isRight ? 'is-correct' : isBlank ? 'is-blank' : 'is-wrong'}`} role="status">
+          <strong>{isRight ? 'Doğru.' : isBlank ? 'Boş bıraktın.' : 'Yanlış.'}</strong>{' '}
           {isRight ? '' : `Doğrusu: ${correctAnswer}. `}
           {!isSynonym && word.synonyms && word.synonyms.length > 0 && (
             <span className="muted">Eş anlamlı: {word.synonyms.slice(0, 3).join(', ')}</span>
+          )}
+          {toTurkish && example?.translation && (
+            <span className="muted example-translation">Cümlenin çevirisi: {example.translation}</span>
           )}
         </p>
       )}

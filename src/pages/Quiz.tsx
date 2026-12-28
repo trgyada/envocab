@@ -182,7 +182,7 @@ const Quiz: React.FC = () => {
       setSetupError(
         type === 'synonym'
           ? 'Bu kaynakta eş anlamlısı olan kelime yok. Başka bir liste veya soru tipi seç.'
-          : 'Bu kaynakta henüz yanlış yaptığın kelime yok. "Önce yeni kelimeler" ile devam edebilirsin.'
+          : 'Bu kaynakta henüz yanlış yaptığın ya da boş bıraktığın kelime yok. "Önce yeni kelimeler" ile devam edebilirsin.'
       );
       return;
     }
@@ -232,6 +232,7 @@ const Quiz: React.FC = () => {
       return;
     }
     const correct = records.filter((record) => record.isCorrect).length;
+    const blank = records.filter((record) => record.isBlank).length;
     const duration = Math.round((Date.now() - session.startedAt) / 1000);
     addQuizResult({
       wordListId: focus ? 'focus' : selectedListId || 'all',
@@ -240,7 +241,8 @@ const Quiz: React.FC = () => {
       quizType: prefs.type,
       totalQuestions: records.length,
       correctAnswers: correct,
-      incorrectAnswers: records.length - correct,
+      incorrectAnswers: records.length - correct - blank,
+      blankAnswers: blank,
       score: calculateScore(correct, records.length),
       duration,
     });
@@ -253,8 +255,10 @@ const Quiz: React.FC = () => {
   const handleAnswer = (isCorrect: boolean, word: Word, userAnswer: string) => {
     if (!question || answeredRef.current.has(question.id)) return;
     answeredRef.current.add(question.id);
-    recordAnswer(word, isCorrect);
-    const next = [...answers, { word, userAnswer, correctAnswer: question.correctAnswer, isCorrect }];
+    // "Bilmiyorum" boş cevap gönderir; yanlışa eklenmez
+    const isBlank = !isCorrect && !userAnswer;
+    recordAnswer(word, isCorrect, isBlank);
+    const next = [...answers, { word, userAnswer, correctAnswer: question.correctAnswer, isCorrect, isBlank }];
     setAnswers(next);
     if (prefs.type === 'flashcard') advance(next);
   };
@@ -439,7 +443,7 @@ const Quiz: React.FC = () => {
       <ol className={`quiz-track ${total > 30 ? 'is-dense' : ''}`} aria-hidden="true">
         {session.questions.map((item, i) => {
           const answer = answers[i];
-          const state = answer ? (examMode ? 'is-correct' : answer.isCorrect ? 'is-correct' : 'is-wrong') : i === index ? 'is-now' : '';
+          const state = answer ? (answer.isBlank ? 'is-blank' : examMode || answer.isCorrect ? 'is-correct' : 'is-wrong') : i === index ? 'is-now' : '';
           return <li key={item.id} className={state} />;
         })}
       </ol>

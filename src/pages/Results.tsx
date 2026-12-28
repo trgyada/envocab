@@ -16,6 +16,10 @@ export const formatDuration = (seconds: number) => {
   return minutes > 0 ? `${minutes} dk ${seconds % 60} sn` : `${seconds} sn`;
 };
 
+const outcomeOf = (answer: AnswerRecord) => (answer.isCorrect ? 'correct' : answer.isBlank ? 'blank' : 'wrong');
+const OUTCOME_LABELS = { correct: 'doğru', wrong: 'yanlış', blank: 'boş' };
+const OUTCOME_MARKS = { correct: '✓', wrong: '✕', blank: '–' };
+
 const Results: React.FC = () => {
   const state = useLocation().state as ResultsState | null;
 
@@ -31,16 +35,20 @@ const Results: React.FC = () => {
 
   const { answers, quizType, duration, title } = state;
   const correct = answers.filter((a) => a.isCorrect).length;
-  const wrong = answers.filter((a) => !a.isCorrect);
+  const wrong = answers.filter((a) => outcomeOf(a) === 'wrong');
+  const blank = answers.filter((a) => outcomeOf(a) === 'blank');
+  const missed = [...wrong, ...blank];
+  const retryLabel = blank.length === 0 ? 'Yanlışlarımı tekrar çöz' : wrong.length === 0 ? 'Boşlarımı tekrar çöz' : 'Yanlış ve boşları tekrar çöz';
 
   return (
     <div className="narrow">
       <section className="score">
         <p className="score-value">{correct}<span>/{answers.length}</span></p>
         <div>
-          <h1>{wrong.length === 0 ? 'Hepsi doğru.' : `${wrong.length} kelime tekrar istiyor.`}</h1>
+          <h1>{missed.length === 0 ? 'Hepsi doğru.' : `${missed.length} kelime tekrar istiyor.`}</h1>
+          <p>{correct} doğru, {wrong.length} yanlış, {blank.length} boş</p>
           <p className="muted">
-            {title}, {QUIZ_TYPE_LABELS[quizType].toLocaleLowerCase('tr')}. %{calculateScore(correct, answers.length)} isabet, {formatDuration(duration)}.
+            {title}, {QUIZ_TYPE_LABELS[quizType].toLocaleLowerCase('tr')}. %{calculateScore(correct, answers.length)} doğru, {formatDuration(duration)}.
           </p>
         </div>
       </section>
@@ -49,42 +57,42 @@ const Results: React.FC = () => {
         {answers.map((answer, index) => (
           <li
             key={index}
-            className={answer.isCorrect ? 'is-correct' : 'is-wrong'}
-            title={`${answer.word.english}: ${answer.isCorrect ? 'doğru' : 'yanlış'}`}
+            className={`is-${outcomeOf(answer)}`}
+            title={`${answer.word.english}: ${OUTCOME_LABELS[outcomeOf(answer)]}`}
           >
-            {index + 1}<span className="sr-only">{answer.isCorrect ? ' doğru' : ' yanlış'}</span>
+            {index + 1}<span className="sr-only">{` ${OUTCOME_LABELS[outcomeOf(answer)]}`}</span>
           </li>
         ))}
       </ol>
 
       <div className="actions">
-        {wrong.length > 0 && (
+        {missed.length > 0 && (
           <Link
             to="/quiz"
-            state={{ focus: { title: 'Son setteki yanlışların', wordIds: wrong.map((a) => a.word.id) } }}
+            state={{ focus: { title: 'Son sette bilemediklerin', wordIds: missed.map((a) => a.word.id) } }}
             className="btn btn-accent"
           >
-            Yanlışlarımı tekrar çöz
+            {retryLabel}
           </Link>
         )}
-        <Link to="/quiz" state={{ quick: true }} className={`btn ${wrong.length ? '' : 'btn-accent'}`}>Yeni set</Link>
+        <Link to="/quiz" state={{ quick: true }} className={`btn ${missed.length ? '' : 'btn-accent'}`}>Yeni set</Link>
         <Link to="/" className="btn">Bugün sayfasına dön</Link>
       </div>
 
       <section>
         <div className="section-head"><h2>Cevapların</h2></div>
         <ul className="rows">
-          {[...wrong, ...answers.filter((a) => a.isCorrect)].map((answer, index) => (
+          {[...missed, ...answers.filter((a) => a.isCorrect)].map((answer, index) => (
             <li key={index} className="answer-row">
-              <span className={`mark ${answer.isCorrect ? 'is-correct' : 'is-wrong'}`} aria-hidden="true">
-                {answer.isCorrect ? '✓' : '✕'}
+              <span className={`mark is-${outcomeOf(answer)}`} aria-hidden="true">
+                {OUTCOME_MARKS[outcomeOf(answer)]}
               </span>
               <div>
                 <strong>{answer.word.english}</strong>
                 <span>{answer.word.turkish}</span>
               </div>
               {!answer.isCorrect && (
-                <span className="answer-given">{answer.userAnswer ? `Cevabın: ${answer.userAnswer}` : 'Bilmiyorum dedin'}</span>
+                <span className="answer-given">{answer.isBlank ? 'Boş' : `Cevabın: ${answer.userAnswer}`}</span>
               )}
             </li>
           ))}

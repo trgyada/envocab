@@ -28,6 +28,8 @@ const WordLists: React.FC = () => {
     updateWord,
     updateWordsSynonyms,
     updateListTitle,
+    hydrateFromCloud,
+    replaceLists,
     activeLanguage
   } = useWordListStore();
   const navigate = useNavigate();
@@ -65,6 +67,7 @@ const WordLists: React.FC = () => {
 
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('lists');
   const [viewingListId, setViewingListId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -148,6 +151,45 @@ const WordLists: React.FC = () => {
     }
 
     setIsLoading(false);
+  };
+
+  const handleExcelUpdate = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    setIsUpdating(true);
+    setMessage(null);
+    try {
+      const { readUpdateRows, fillFromRows } = await import('../services/excelUpdate');
+      const rows = readUpdateRows(await file.arrayBuffer());
+      if (rows.length === 0) {
+        setMessage({ text: 'Bu dosyada İngilizce ve Türkçe başlıkları olan bir sayfa bulamadım.', type: 'error' });
+        return;
+      }
+      // Başka cihazda biriken doğru/yanlış sayıları ezilmesin diye önce buluttaki son hal alınır
+      if (!(await hydrateFromCloud(studyLanguage))) {
+        setMessage({ text: 'Buluta ulaşılamadı, hiçbir şey değiştirilmedi. Bağlantını kontrol edip yeniden dene.', type: 'error' });
+        return;
+      }
+      const result = fillFromRows(useWordListStore.getState().wordLists, rows);
+      const missing = result.notFound ? ` ${result.notFound} kelime dosyada yoktu.` : '';
+      if (result.updatedWords === 0) {
+        setMessage({ text: `Eklenecek yeni bilgi yok, listelerin zaten güncel.${missing}`, type: 'success' });
+        return;
+      }
+      const unsaved = await replaceLists(result.changedLists);
+      setMessage(
+        unsaved
+          ? { text: `${result.updatedWords} kelime tamamlandı ama ${unsaved} liste buluta kaydedilemedi. Siteyi yeniden açınca tekrar denenecek.`, type: 'error' }
+          : { text: `${result.changedLists.length} listede ${result.updatedWords} kelimenin eksikleri tamamlandı. Doğru ve yanlış sayıların aynı kaldı.${missing}`, type: 'success' }
+      );
+    } catch (error) {
+      console.error('Excel update failed', error);
+      setMessage({ text: 'Dosya okunamadı. Geçerli bir Excel dosyası seç.', type: 'error' });
+    } finally {
+      input.value = '';
+      setIsUpdating(false);
+    }
   };
 
   const handleRemoveList = (id: string, title: string) => {
@@ -1010,9 +1052,10 @@ const WordLists: React.FC = () => {
                           {word.exampleTranslation && <span className="muted">{word.exampleTranslation}</span>}
                         </p>
                       )}
+                      {word.tags && word.tags.length > 0 && <p className="muted">Etiketler: {word.tags.join(', ')}</p>}
                       <p className="muted">
                         {attempts(word) > 0
-                          ? `${word.correctCount} doğru, ${word.incorrectCount} yanlış`
+                          ? `${word.correctCount} doğru, ${word.incorrectCount} yanlış, ${word.blankCount || 0} boş`
                           : 'Henüz sorulmadı'}
                       </p>
                       <div className="actions">
@@ -1085,10 +1128,24 @@ const WordLists: React.FC = () => {
           />
           <label htmlFor="file-upload" className="btn btn-accent">{isLoading ? 'Yükleniyor…' : 'Dosya yükle'}</label>
           <button type="button" className="btn" onClick={() => setViewMode('add-manual')}>Elle ekle</button>
+          {wordLists.length > 0 && (
+            <>
+              <input
+                type="file"
+                id="file-update"
+                className="sr-only"
+                accept=".xlsx,.xls"
+                onChange={handleExcelUpdate}
+                disabled={isUpdating}
+              />
+              <label htmlFor="file-update" className="btn">{isUpdating ? 'Güncelleniyor…' : 'Excel’den güncelle'}</label>
+            </>
+          )}
         </div>
       </div>
       <p className="muted">
         Excel veya CSV yükleyebilirsin. Dosyanın ilk sütunu {languageConfig.sourceLabel}, ikinci sütunu Türkçe olmalı. Liste, dosyanın adını alır.
+        {wordLists.length > 0 && ' “Excel’den güncelle” yeni liste açmaz; mevcut kelimelerin eksik örnek, tanım ve etiketlerini doldurur.'}
       </p>
       {messageBox}
 

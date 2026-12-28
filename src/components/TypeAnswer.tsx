@@ -11,13 +11,14 @@ interface Props {
   onAnswer: (isCorrect: boolean, word: Word, userAnswer: string) => void;
 }
 
-type Verdict = 'exact' | 'typo' | 'synonym' | 'wrong';
+type Verdict = 'exact' | 'typo' | 'synonym' | 'wrong' | 'blank';
 
 const VERDICT_TEXT: Record<Verdict, string> = {
   exact: 'Doğru.',
   typo: 'Doğru, küçük bir yazım hatasıyla.',
   synonym: 'Doğru, eş anlamlısını yazdın.',
   wrong: 'Yanlış.',
+  blank: 'Boş bıraktın.',
 };
 
 const TypeAnswer: React.FC<Props> = ({ question, onAnswer }) => {
@@ -32,7 +33,7 @@ const TypeAnswer: React.FC<Props> = ({ question, onAnswer }) => {
 
   const conclude = (result: Verdict, answer: string) => {
     setVerdict(result);
-    onAnswer(result !== 'wrong', word, answer);
+    onAnswer(result !== 'wrong' && result !== 'blank', word, answer);
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -92,10 +93,10 @@ const TypeAnswer: React.FC<Props> = ({ question, onAnswer }) => {
         )}
       </form>
       {!verdict && !checking && (
-        <button type="button" className="link skip" onClick={() => conclude('wrong', '')}>Bilmiyorum, cevabı göster</button>
+        <button type="button" className="link skip" onClick={() => conclude('blank', '')}>Bilmiyorum, cevabı göster</button>
       )}
       {verdict && (
-        <p className={`feedback ${verdict === 'wrong' ? 'is-wrong' : 'is-correct'}`} role="status">
+        <p className={`feedback ${verdict === 'wrong' || verdict === 'blank' ? `is-${verdict}` : 'is-correct'}`} role="status">
           <strong>{VERDICT_TEXT[verdict]}</strong> {verdict !== 'exact' && `Listedeki karşılığı: ${correctAnswer}`}
         </p>
       )}

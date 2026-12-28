@@ -54,7 +54,7 @@ const Analytics: React.FC = () => {
 
       <dl className="figures">
         <div><dt>Doğru cevap oranı</dt><dd>{summary.accuracy === null ? '–' : `%${summary.accuracy}`}</dd></div>
-        <div><dt>Cevaplanan soru</dt><dd>{summary.questions}</dd></div>
+        <div><dt>Çözülen soru</dt><dd>{summary.questions}</dd></div>
         <div><dt>Çalışma süresi</dt><dd>{summary.minutes} dk</dd></div>
         <div><dt>Ara vermeden</dt><dd>{streak} gün</dd></div>
       </dl>
@@ -88,7 +88,7 @@ const Analytics: React.FC = () => {
         <div className="section-head"><h2>Kelimelerin durumu</h2><span className="muted">{words.length} kelime</span></div>
         <StatusBar counts={counts} legend />
         <p className="muted">
-          Öğrenildi: en az 2 doğru ve %70 üstü isabet. Zorlanılan: yanlışın var ve isabetin %60’ın altında.
+          Öğrenildi: en az 2 doğru ve %70 üstü isabet. Zorlanılan: yanlışın ya da boşun var ve isabetin %60’ın altında.
         </p>
         <div className="table-wrap">
           <table>
@@ -129,7 +129,7 @@ const Analytics: React.FC = () => {
                 <li key={word.id}>
                   <strong>{word.english}</strong>
                   <span>{word.turkish}</span>
-                  <em>{word.incorrectCount} yanlış, {word.correctCount} doğru</em>
+                  <em>{word.incorrectCount} yanlış, {word.blankCount || 0} boş, {word.correctCount} doğru</em>
                 </li>
               ))}
             </ul>
@@ -162,7 +162,7 @@ const Analytics: React.FC = () => {
           <div className="section-head"><h2>Son setler</h2></div>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Set</th><th>Tarih</th><th>Süre</th><th>Doğru</th></tr></thead>
+              <thead><tr><th>Set</th><th>Tarih</th><th>Süre</th><th>Doğru</th><th>Boş</th></tr></thead>
               <tbody>
                 {history.map((result) => (
                   <tr key={result.id}>
@@ -170,6 +170,7 @@ const Analytics: React.FC = () => {
                     <td>{new Date(result.completedAt).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' })}</td>
                     <td>{formatDuration(result.duration)}</td>
                     <td>{result.correctAnswers}/{result.totalQuestions}</td>
+                    <td>{result.blankAnswers ?? '–'}</td>
                   </tr>
                 ))}
               </tbody>

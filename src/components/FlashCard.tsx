@@ -27,7 +27,7 @@ const FlashCard: React.FC<Props> = ({ question, language, onAnswer }) => {
             {word.exampleSentence && <p className="example-text">{word.exampleSentence}</p>}
           </div>
           <div className="quiz-next is-pair">
-            <button type="button" className="btn btn-lg" onClick={() => onAnswer(false, word, '')}>Bilemedim</button>
+            <button type="button" className="btn btn-lg" onClick={() => onAnswer(false, word, 'Bilemedim')}>Bilemedim</button>
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onAnswer(true, word, question.correctAnswer)}>
               Bildim
             </button>

@@ -19,6 +19,7 @@ export interface Word {
   mastery: number; // 0-100 arası öğrenme seviyesi
   correctCount: number;
   incorrectCount: number;
+  blankCount?: number; // "Bilmiyorum" denen soru sayısı; yanlışa eklenmez
   lastPracticed?: Date;
   exampleSentence?: string;
   exampleTranslation?: string;
@@ -72,15 +73,17 @@ export interface QuizResult {
   totalQuestions: number;
   correctAnswers: number;
   incorrectAnswers: number;
+  blankAnswers?: number; // Boşların yanlış sayıldığı eski setlerde yoktur
   score: number; // Yüzde
   duration: number; // Saniye
   completedAt: Date;
 }
 
-/** Bir sette verilen cevap; "Bilmiyorum" için userAnswer boştur */
+/** Bir sette verilen cevap; "Bilmiyorum" için isBlank true olur */
 export interface AnswerRecord {
   word: Word;
   userAnswer: string;
   correctAnswer: string;
   isCorrect: boolean;
+  isBlank?: boolean;
 }

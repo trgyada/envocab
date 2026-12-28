@@ -83,7 +83,8 @@ interface WordListState {
   /** Buluta kaydı henüz onaylanmamış listeler ("dil:listeId" -> son hali) */
   pendingSaves: Record<string, WordList>;
   setActiveLanguage: (language: StudyLanguage) => void;
-  hydrateFromCloud: (language?: StudyLanguage) => Promise<void>;
+  /** Buluttaki son hal alınamazsa false döner */
+  hydrateFromCloud: (language?: StudyLanguage) => Promise<boolean>;
   syncList: (list: WordList, language?: StudyLanguage) => Promise<void>;
   retryPendingSaves: () => void;
   
@@ -92,8 +93,8 @@ interface WordListState {
   removeWordList: (id: string) => void;
   selectWordList: (id: string | null) => void;
   getSelectedList: () => WordList | null;
-  /** Cevabı, kelimenin bulunduğu bütün listelere işler */
-  recordAnswer: (word: Word, isCorrect: boolean) => void;
+  /** Cevabı, kelimenin bulunduğu bütün listelere işler; isBlank "Bilmiyorum" demektir */
+  recordAnswer: (word: Word, isCorrect: boolean, isBlank?: boolean) => void;
   addWordToList: (listId: string, english: string, turkish: string) => void;
   removeWordFromList: (listId: string, wordId: string) => void;
   updateWord: (
@@ -112,6 +113,8 @@ interface WordListState {
     }
   ) => void;
   updateWordsSynonyms: (listId: string, updates: { wordId: string; synonyms: string[] }[]) => void;
+  /** Verilen listeleri yenileriyle değiştirir ve hemen buluta kaydeder; kaydedilemeyen liste sayısını döndürür */
+  replaceLists: (lists: WordList[]) => Promise<number>;
   updateListTitle: (listId: string, newTitle: string) => void;
   updateWordExample: (
     wordId: string,
@@ -141,9 +144,10 @@ export const useWordListStore = create<WordListState>()(
             const { createSampleLists } = await import('../data/sampleLists');
             set({ wordLists: createSampleLists() });
           }
-          return;
+          return true;
         }
         const startedAt = Date.now();
+        let reached = true;
         try {
           const cloudLists = await fetchWordListsFromFirestore(targetLanguage);
           if (get().activeLanguage === targetLanguage) {
@@ -166,8 +170,10 @@ export const useWordListStore = create<WordListState>()(
         } catch (err) {
           // Buluta ulaşılamadı: yerel listelere dokunma
           console.error('Cloud hydrate failed', err);
+          reached = false;
         }
         get().retryPendingSaves();
+        return reached;
       },
       syncList: async (list: WordList, language) => {
         const targetLanguage = language || list.language || get().activeLanguage || DEFAULT_STUDY_LANGUAGE;
@@ -256,7 +262,7 @@ export const useWordListStore = create<WordListState>()(
         return wordLists.find((list) => list.id === selectedListId) || null;
       },
 
-      recordAnswer: (answered, isCorrect) => {
+      recordAnswer: (answered, isCorrect, isBlank = false) => {
         const key = wordKey(answered);
         const updatedLists: WordList[] = [];
         set((state) => ({
@@ -267,6 +273,7 @@ export const useWordListStore = create<WordListState>()(
               updatedAt: new Date(),
               words: list.words.map((word) => {
                 if (wordKey(word) !== key) return word;
+                if (isBlank) return { ...word, blankCount: (word.blankCount || 0) + 1, lastPracticed: new Date() };
                 const correctCount = word.correctCount + (isCorrect ? 1 : 0);
                 const incorrectCount = word.incorrectCount + (isCorrect ? 0 : 1);
                 return {
@@ -424,6 +431,14 @@ export const useWordListStore = create<WordListState>()(
         if (updatedList) {
           debouncedSync(resolveListLanguage(updatedList, get().activeLanguage), listId, updatedList, get().syncList);
         }
+      },
+
+      replaceLists: async (lists) => {
+        const language = get().activeLanguage || DEFAULT_STUDY_LANGUAGE;
+        const byId = new Map(lists.map((list) => [list.id, list]));
+        set((state) => ({ wordLists: state.wordLists.map((list) => byId.get(list.id) || list) }));
+        await Promise.all(lists.map((list) => get().syncList(list, language)));
+        return lists.filter((list) => get().pendingSaves[getSyncKey(language, list.id)]).length;
       },
 
       updateListTitle: (listId, newTitle) => {
